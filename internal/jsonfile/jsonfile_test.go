@@ -21,6 +21,7 @@ func TestDecode(t *testing.T) {
 	if err := jsonfile.Decode("sample", data, 1024, 1, &got); err != nil {
 		t.Fatal(err)
 	}
+
 	if got.Version != 1 || got.Values["a"] != "1" || got.Values["b"] != "2" {
 		t.Fatalf("got = %+v", got)
 	}
@@ -51,6 +52,7 @@ func TestDecodeRejects(t *testing.T) {
 			if !errors.Is(err, tc.wantErr) {
 				t.Fatalf("error = %v; want %v", err, tc.wantErr)
 			}
+
 			if !strings.Contains(err.Error(), tc.wantMsg) {
 				t.Fatalf("error %q does not mention %q", err, tc.wantMsg)
 			}
@@ -72,5 +74,23 @@ func TestEncode(t *testing.T) {
 
 	if _, err := jsonfile.Encode("sample", v, 10); !errors.Is(err, jsonfile.ErrInvalid) {
 		t.Fatalf("oversized Encode error = %v; want %v", err, jsonfile.ErrInvalid)
+	}
+}
+
+func TestDecodeRange(t *testing.T) {
+	for _, data := range []string{
+		`{"version":1,"values":{"a":"1"}}`,
+		`{"version":2,"values":{"a":"2"}}`,
+	} {
+		var got sample
+		if err := jsonfile.DecodeRange("sample", []byte(data), 1024, 1, 2, &got); err != nil {
+			t.Fatalf("DecodeRange(%s) = %v", data, err)
+		}
+	}
+
+	var got sample
+	err := jsonfile.DecodeRange("sample", []byte(`{"version":3,"added":true}`), 1024, 1, 2, &got)
+	if !errors.Is(err, jsonfile.ErrUnsupportedVersion) || !strings.Contains(err.Error(), "this build reads version 1 or 2") {
+		t.Fatalf("DecodeRange(v3) = %v; want ErrUnsupportedVersion mentioning version 1 or 2", err)
 	}
 }

@@ -121,6 +121,8 @@ export function hasHistoryRecord(
   return false;
 }
 
+// Enforces protocol timing rules: only passed outcomes may be timed, and
+// untimed results must report duration_ms === 0.
 export function validateReportValues(outcome: Outcome, timed: boolean, durationMS: number) {
   if (!isValidOutcome(outcome)) {
     return errInvalid(`invalid outcome ${JSON.stringify(outcome)}`);
@@ -160,6 +162,8 @@ export interface ApplyOptions {
   trustedInit?: boolean;
 }
 
+// Validates all event invariants before mutating State; throws on corrupt or
+// out-of-order events.
 export function applyEvent(s: State, ev: QueueEvent, opts?: ApplyOptions): void {
   if (ev.at_ms < 0) {
     throw new Error("event at_ms must not be negative");
@@ -240,7 +244,6 @@ function applyInitialized(s: State, atMS: number, d: InitializedData | undefined
     tests[i] = {
       index: i,
       path: d.tests[i]!,
-      predictedMS: d.predictions_ms[i]!,
       effectiveMS: eff[i]!,
       status: "pending",
       generation: 0,
@@ -339,6 +342,7 @@ function applyLeased(s: State, atMS: number, d: LeasedData | undefined): void {
   if (d.attempts.length === 0 || d.attempts.length > s.config.max_batch) {
     throw new Error(`leased attempts count ${d.attempts.length} outside 1..${s.config.max_batch}`);
   }
+
   const existingRunner = s.runners.get(d.runner_id);
   const lim = effectiveLimits(s.limits);
   if (!existingRunner && s.runners.size >= lim.maxRunners) {
@@ -661,9 +665,11 @@ function applyFinalized(s: State, atMS: number, d: FinalizedData | undefined): v
       s.counts.unresolved++;
     }
   }
+
   s.finishedAtMS = atMS;
 }
 
+// Monotonically extends an active lease's in-memory deadline without writing an event.
 export function extendLease(s: State, leaseID: number, deadlineMS: number): void {
   if (leaseID < 1 || leaseID > s.leases.length) {
     return;
@@ -693,15 +699,24 @@ function ensureRunner(s: State, runnerID: string, machineIndex: number | null, a
     lastLeaseID: 0,
   };
   s.runners.set(runnerID, r);
+  // Keep runnerOrder sorted by firstSeenMS asc, runnerID asc; arrivals are
+  // monotonic in practice, so inserting from the tail is O(1).
+  let i = s.runnerOrder.length;
   s.runnerOrder.push(runnerID);
-  s.runnerOrder.sort((a, b) => {
-    const ra = s.runners.get(a)!;
-    const rb = s.runners.get(b)!;
-    if (ra.firstSeenMS !== rb.firstSeenMS) {
-      return ra.firstSeenMS - rb.firstSeenMS;
+  while (i > 0) {
+    const prevID = s.runnerOrder[i - 1]!;
+    const prev = s.runners.get(prevID)!;
+    const cmp =
+      prev.firstSeenMS !== r.firstSeenMS
+        ? prev.firstSeenMS - r.firstSeenMS
+        : compareUTF8(prevID, runnerID);
+    if (cmp <= 0) {
+      break;
     }
-    return compareUTF8(a, b);
-  });
+    s.runnerOrder[i] = prevID;
+    i--;
+  }
+  s.runnerOrder[i] = runnerID;
   return r;
 }
 

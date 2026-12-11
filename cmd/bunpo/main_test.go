@@ -158,6 +158,7 @@ func TestSplitWarnings(t *testing.T) {
 		want    []string
 	}{
 		{"no timing file", nil, suite, 2, []string{"no timings.json", "every test counts the same"}},
+
 		{
 			name:    "timing file with no matching tests",
 			timings: map[string]timing.Entry{"tests/other.py": samples(4000)},
@@ -165,6 +166,7 @@ func TestSplitWarnings(t *testing.T) {
 			total:   2,
 			want:    []string{"none of the 4 tests have a recorded time yet, so every test counts the same"},
 		},
+
 		{
 			name: "one unknown test",
 			timings: map[string]timing.Entry{
@@ -176,10 +178,13 @@ func TestSplitWarnings(t *testing.T) {
 			total: 2,
 			want:  []string{"1 of 4 tests has no recorded time and counts as the median, 4s"},
 		},
+
 		{"unknown tests", map[string]timing.Entry{"tests/a.py": samples(4000)}, suite, 2, []string{"3 of 4 tests have no recorded time and count as the median, 4s"}},
+
 		{"balanced suite", map[string]timing.Entry{
 			"tests/a.py": samples(4000), "tests/b.py": samples(4000), "tests/c.py": samples(2000), "tests/d.py": samples(2000),
 		}, suite, 2, []string{"predicted machine loads from 6s to 6s, average 6s; longest file tests/a.py at 4s"}},
+
 		{"dominant file", dominant, suite, 2, []string{"longest file tests/a.py at 10m0s", "tests/a.py alone takes longer than the average machine load"}},
 		{"empty shards", nil, "tests/a.py\n", 3, []string{"2 of 3 machines get no tests", "machine 2 has no tests"}},
 	}
@@ -236,6 +241,7 @@ func TestPlanThenSplitFromPlan(t *testing.T) {
 	if code, _, _ := bunpo(t, "", "split", "--dir", missing, "--index", "0", "--plan"); code != 2 {
 		t.Fatalf("split --plan in missing dir exited %d; want 2", code)
 	}
+
 	if _, err := os.Stat(missing); !os.IsNotExist(err) {
 		t.Fatalf("split --plan created missing directory %s", missing)
 	}
@@ -244,6 +250,7 @@ func TestPlanThenSplitFromPlan(t *testing.T) {
 func TestRecordRealReports(t *testing.T) {
 	tests := []struct {
 		runner string
+		file   string // defaults to report.xml
 		flags  []string
 		files  []string
 		fast   string
@@ -255,18 +262,21 @@ func TestRecordRealReports(t *testing.T) {
 			fast:   "tests/test_fast.py",
 			fails:  "tests/sub/test_fails.py",
 		},
+
 		{
 			runner: "jest",
 			files:  []string{"tests/fast.test.js", "tests/slow.test.js", "tests/sub/fails.test.js", "tests/sub/skips.test.js"},
 			fast:   "tests/fast.test.js",
 			fails:  "tests/sub/fails.test.js",
 		},
+
 		{
 			runner: "vitest",
 			files:  []string{"tests/fast.test.js", "tests/slow.test.js", "tests/sub/fails.test.js", "tests/sub/skips.test.js"},
 			fast:   "tests/fast.test.js",
 			fails:  "tests/sub/fails.test.js",
 		},
+
 		{
 			runner: "playwright",
 			flags:  []string{"--file-from", "classname", "--path-prefix", "tests"},
@@ -274,11 +284,84 @@ func TestRecordRealReports(t *testing.T) {
 			fast:   "tests/fast.spec.js",
 			fails:  "tests/sub/fails.spec.js",
 		},
+
 		{
 			runner: "rspec",
 			files:  []string{"spec/fast_spec.rb", "spec/slow_spec.rb", "spec/sub/fails_spec.rb", "spec/sub/skips_spec.rb"},
 			fast:   "spec/fast_spec.rb",
 			fails:  "spec/sub/fails_spec.rb",
+		},
+
+		{
+			runner: "bun",
+			files:  []string{"tests/fast.test.js", "tests/slow.test.js", "tests/sub/fails.test.js", "tests/sub/skips.test.js"},
+			fast:   "tests/fast.test.js",
+			fails:  "tests/sub/fails.test.js",
+		},
+
+		{
+			runner: "minitest",
+			files:  []string{"test/fast_test.rb", "test/slow_test.rb", "test/sub/fails_test.rb", "test/sub/skips_test.rb"},
+			fast:   "test/fast_test.rb",
+			fails:  "test/sub/fails_test.rb",
+		},
+
+		{
+			runner: "cypress",
+			file:   "bunpo-times.txt",
+			flags:  []string{"--format", "lines"},
+			files:  []string{"cypress/e2e/fast.cy.js", "cypress/e2e/slow.cy.js", "cypress/e2e/sub/fails.cy.js", "cypress/e2e/sub/skips.cy.js"},
+			fast:   "cypress/e2e/fast.cy.js",
+			fails:  "cypress/e2e/sub/fails.cy.js",
+		},
+
+		{
+			runner: "phpunit",
+			files:  []string{"tests/FastTest.php", "tests/SlowTest.php", "tests/Sub/FailsTest.php", "tests/Sub/SkipsTest.php"},
+			fast:   "tests/FastTest.php",
+			fails:  "tests/Sub/FailsTest.php",
+		},
+
+		{
+			runner: "java",
+			flags:  []string{"--file-from", "classname"},
+			files:  []string{"com.example.FastTest", "com.example.SlowTest", "com.example.sub.FailsTest", "com.example.sub.SkipsTest"},
+			fast:   "com.example.FastTest",
+			fails:  "com.example.sub.FailsTest",
+		},
+
+		{
+			runner: "csharp",
+			flags:  []string{"--file-from", "classname"},
+			files:  []string{"Sample.FastTests", "Sample.SlowTests", "Sample.Sub.FailsTests", "Sample.Sub.SkipsTests"},
+			fast:   "Sample.FastTests",
+			fails:  "Sample.Sub.FailsTests",
+		},
+
+		{
+			runner: "dart",
+			file:   "bunpo-times.txt",
+			flags:  []string{"--format", "lines"},
+			files:  []string{"test/fast_test.dart", "test/slow_test.dart", "test/sub/fails_test.dart", "test/sub/skips_test.dart"},
+			fast:   "test/fast_test.dart",
+			fails:  "test/sub/fails_test.dart",
+		},
+
+		{
+			runner: "go",
+			file:   "bunpo-times.txt",
+			flags:  []string{"--format", "lines"},
+			files:  []string{"example.com/sample/pkg/fast", "example.com/sample/pkg/slow", "example.com/sample/pkg/sub/fails", "example.com/sample/pkg/sub/skips"},
+			fast:   "example.com/sample/pkg/fast",
+			fails:  "example.com/sample/pkg/sub/fails",
+		},
+
+		{
+			runner: "swift",
+			flags:  []string{"--file-from", "classname"},
+			files:  []string{"SampleTests.FailsTests", "SampleTests.FastTests", "SampleTests.SkipsTests", "SampleTests.SlowTests"},
+			fast:   "SampleTests.FastTests",
+			fails:  "SampleTests.FailsTests",
 		},
 	}
 
@@ -287,8 +370,12 @@ func TestRecordRealReports(t *testing.T) {
 			dir := t.TempDir()
 			writeManifest(t, dir, manifest.Manifest{Index: 0, Machines: 1, Digest: digestA, Tests: tc.files})
 
-			report := filepath.Join("..", "..", "internal", "junit", "testdata", tc.runner, "report.xml")
-			args := slices.Concat([]string{"record", "--dir", dir, "--index", "0"}, tc.flags, []string{report})
+			reportFile := tc.file
+			if reportFile == "" {
+				reportFile = "report.xml"
+			}
+			report := filepath.Join("..", "..", "internal", "junit", "testdata", tc.runner, reportFile)
+			args := slices.Concat([]string{"record", "--dir", "DIR", "--dir", dir, "--index", "0"}, tc.flags, []string{report})
 			mustBunpo(t, "", args...)
 
 			r := readRunReport(t, dir, 0)
@@ -308,21 +395,33 @@ func TestRecordRealReports(t *testing.T) {
 	}
 }
 
-func TestRecordFailureKeepsEarlierTimes(t *testing.T) {
+// TestRecordFailedAndSkippedFilesKeepEarlierTimes covers the files that
+// record no time: a file with a failure, and a file whose every case was
+// skipped. Both stay seen and keep their samples. A file with only some cases
+// skipped still records its time.
+func TestRecordFailedAndSkippedFilesKeepEarlierTimes(t *testing.T) {
 	dir := t.TempDir()
-	writeTimings(t, dir, timing.File{Run: 1, Tests: map[string]timing.Entry{"a.py": samples(100, 110)}})
-	writeManifest(t, dir, manifest.Manifest{Index: 0, Machines: 1, Digest: digestA, Tests: []string{"a.py", "b.py"}})
+	writeTimings(t, dir, timing.File{Run: 1, Tests: map[string]timing.Entry{
+		"a.py": samples(100, 110),
+		"c.py": samples(3000, 3100),
+	}})
+	writeManifest(t, dir, manifest.Manifest{Index: 0, Machines: 1, Digest: digestA, Tests: []string{"a.py", "b.py", "c.py", "d.py"}})
 
 	report := filepath.Join(dir, "junit.xml")
 	put(t, report, []byte(`<testsuite>
 		<testcase file="a.py" time="0.5"/>
 		<testcase file="a.py" time="0.1"><failure/></testcase>
 		<testcase file="b.py" time="0.25"/>
+		<testcase file="c.py" time="0.001"><skipped/></testcase>
+		<testcase file="c.py" time="0.002"><skipped/></testcase>
+		<testcase file="d.py" time="0.4"/>
+		<testcase file="d.py" time="0.001"><skipped/></testcase>
 	</testsuite>`))
 
 	_, stderr := mustBunpo(t, "", "record", "--dir", dir, "--index", "0", report)
-	if !strings.Contains(stderr, "recorded 2 files for machine 0; 1 had failures and keeps its earlier times") {
-		t.Fatalf("stderr = %q", stderr)
+	want := "recorded 4 files for machine 0; 1 had failures and keeps its earlier times; 1 had every case skipped and keeps its earlier times"
+	if !strings.Contains(stderr, want) {
+		t.Fatalf("stderr = %q; want %q", stderr, want)
 	}
 
 	mustBunpo(t, "", "merge", "--dir", dir)
@@ -330,6 +429,14 @@ func TestRecordFailureKeepsEarlierTimes(t *testing.T) {
 
 	if a := f.Tests["a.py"]; !slices.Equal(a.Samples, []int64{100, 110}) || a.LastSeen != 2 {
 		t.Fatalf("a.py = %+v; want its earlier samples kept and seen at run 2", a)
+	}
+
+	if c := f.Tests["c.py"]; !slices.Equal(c.Samples, []int64{3000, 3100}) || c.LastSeen != 2 {
+		t.Fatalf("c.py = %+v; want its earlier samples kept and seen at run 2", c)
+	}
+
+	if d := f.Tests["d.py"]; !slices.Equal(d.Samples, []int64{401}) {
+		t.Fatalf("d.py = %+v; want one 401 ms sample", d)
 	}
 
 	if b := f.Tests["b.py"]; !slices.Equal(b.Samples, []int64{250}) {
@@ -355,6 +462,7 @@ func TestRecord(t *testing.T) {
 			wantCode: 0,
 			wantMsg:  "recorded 0 files for machine 0",
 		},
+
 		{
 			name:     "empty shard with invalid path prefix",
 			noReport: true,
@@ -363,6 +471,7 @@ func TestRecord(t *testing.T) {
 			wantCode: 2,
 			wantMsg:  "invalid --path-prefix",
 		},
+
 		{
 			name:     "empty shard that ran the whole suite",
 			report:   "a.py 5\nb.py 5\n",
@@ -370,6 +479,7 @@ func TestRecord(t *testing.T) {
 			wantCode: 1,
 			wantMsg:  "skip the test command on a machine with no tests",
 		},
+
 		{
 			name:     "assigned tests but no report",
 			assigned: []string{"a.py"},
@@ -378,6 +488,7 @@ func TestRecord(t *testing.T) {
 			wantCode: 2,
 			wantMsg:  "no reports given",
 		},
+
 		{
 			name:     "report without file paths",
 			assigned: []string{"a.py"},
@@ -386,6 +497,7 @@ func TestRecord(t *testing.T) {
 			wantCode: 2,
 			wantMsg:  "junit_family=xunit1",
 		},
+
 		{
 			name:     "a file assigned elsewhere ran here",
 			assigned: []string{"a.py"},
@@ -394,6 +506,7 @@ func TestRecord(t *testing.T) {
 			wantCode: 1,
 			wantMsg:  "1 file in the reports was not assigned to machine 0, so it may have run on two machines: other.py",
 		},
+
 		{
 			name:     "nothing in the report matches",
 			assigned: []string{"a.py"},
@@ -402,6 +515,7 @@ func TestRecord(t *testing.T) {
 			wantCode: 2,
 			wantMsg:  "check --index, --file-from and --path-prefix",
 		},
+
 		{
 			name:     "a failed file in lines format stays seen with no time",
 			assigned: []string{"a.py", "b.py"},
@@ -410,6 +524,7 @@ func TestRecord(t *testing.T) {
 			wantCode: 0,
 			wantMsg:  "recorded 2 files for machine 0; 1 had failures and keeps its earlier times",
 		},
+
 		{
 			name:     "an assigned file is missing from the report",
 			assigned: []string{"a.py", "b.py"},
@@ -418,6 +533,7 @@ func TestRecord(t *testing.T) {
 			wantCode: 0,
 			wantMsg:  "1 assigned file has no test cases in the reports and stays unrecorded: b.py",
 		},
+
 		{
 			name:     "an absolute path in the report",
 			assigned: []string{"a.py"},
@@ -426,6 +542,7 @@ func TestRecord(t *testing.T) {
 			wantCode: 2,
 			wantMsg:  "absolute",
 		},
+
 		{
 			// "/a" must fail before the prefix turns it into "tests/a".
 			name:     "an absolute path behind a prefix",
@@ -436,6 +553,7 @@ func TestRecord(t *testing.T) {
 			wantCode: 2,
 			wantMsg:  "absolute",
 		},
+
 		{
 			// A runner that crashed before writing must not pass for an empty report.
 			name:     "an empty report file",
@@ -445,6 +563,16 @@ func TestRecord(t *testing.T) {
 			wantCode: 2,
 			wantMsg:  "no root element",
 		},
+
+		{
+			name:     "an empty lines report file",
+			assigned: []string{"a.py"},
+			report:   "",
+			format:   "lines",
+			wantCode: 2,
+			wantMsg:  "contain no entries",
+		},
+
 		{
 			name:     "a report that is not XML",
 			assigned: []string{"a.py"},
@@ -453,6 +581,7 @@ func TestRecord(t *testing.T) {
 			wantCode: 2,
 			wantMsg:  "outside the root",
 		},
+
 		{
 			name:     "a failing case that names no file",
 			assigned: []string{"a.py"},
@@ -468,7 +597,7 @@ func TestRecord(t *testing.T) {
 			dir := t.TempDir()
 			writeManifest(t, dir, manifest.Manifest{Index: 0, Machines: 1, Digest: digestA, Tests: tc.assigned})
 
-			args := slices.Concat([]string{"record", "--dir", dir, "--index", "0", "--format", tc.format}, tc.flags)
+			args := slices.Concat([]string{"record", "--dir", "DIR", "--dir", dir, "--index", "0", "--format", tc.format}, tc.flags)
 			if !tc.noReport {
 				path := filepath.Join(dir, "report.txt")
 				put(t, path, []byte(tc.report))
@@ -515,7 +644,7 @@ func TestSplitFailsWhenTheListCannotBeWritten(t *testing.T) {
 	mustBunpo(t, suite, "split", "--dir", dir, "--index", "0", "--total", "1")
 
 	var stderr bytes.Buffer
-	code := run([]string{"split", "--dir", dir, "--index", "0", "--total", "1"}, strings.NewReader(suite), failingWriter{}, &stderr, noEnv)
+	code := run([]string{"split", "--dir", "DIR", "--dir", dir, "--index", "0", "--total", "1"}, strings.NewReader(suite), failingWriter{}, &stderr, noEnv)
 
 	if code != 2 || !strings.Contains(stderr.String(), "writing the test list") {
 		t.Fatalf("exit %d, stderr %q; want exit 2", code, &stderr)
@@ -525,44 +654,109 @@ func TestSplitFailsWhenTheListCannotBeWritten(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(dir, "manifest-0.json")); err == nil {
 		t.Fatal("a manifest is left after the failed split")
 	}
+
 	if code, _, _ := bunpo(t, suite, "verify", "--dir", dir); code == 0 {
 		t.Fatal("verify passed after the failed split")
 	}
 }
 
-func TestPlanRemovesStalePlanOnFailure(t *testing.T) {
-	dir := t.TempDir()
-	mustBunpo(t, suite, "plan", "--dir", dir, "--total", "2")
+// TestFailedCallsLeaveNoStaleFiles runs commands that fail in a directory
+// that still holds their output from an earlier attempt. Each failure must
+// remove that output, so verify and merge never take it for this attempt's.
+// Asking for help is not an attempt and changes nothing.
+func TestFailedCallsLeaveNoStaleFiles(t *testing.T) {
+	lines := filepath.Join(t.TempDir(), "times.txt")
+	put(t, lines, []byte("tests/a.py 10\ntests/b.py 10\ntests/c.py 10\ntests/d.py 10\n"))
 
-	if code, _, _ := bunpo(t, "", "plan", "--dir", dir, "--total", "2"); code != 2 {
-		t.Fatalf("plan with empty stdin exited %d; want 2", code)
+	badXML := filepath.Join(t.TempDir(), "bad.xml")
+	put(t, badXML, []byte("not XML"))
+
+	// DIR stands for each case's directory. It comes before any report
+	// path, because flag parsing stops at the first non-flag argument.
+	split := []string{"manifest-0.json", "report-0.json"}
+	status := []string{"--queue", "http://127.0.0.1:1", "--build", "b1", "--status", "--dir", "DIR"}
+
+	tests := []struct {
+		name     string
+		stdin    string
+		args     []string
+		files    []string
+		wantCode int
+	}{
+		{"plan with no machines", suite, []string{"plan", "--dir", "DIR", "--total", "0"}, []string{"plan.json"}, 2},
+		{"plan with an empty run ID", suite, []string{"plan", "--dir", "DIR", "--total", "2", "--run-id", ""}, []string{"plan.json"}, 2},
+		{"plan with an empty list", "", []string{"plan", "--dir", "DIR", "--total", "2"}, []string{"plan.json"}, 2},
+		{"plan with a stray argument", suite, []string{"plan", "--dir", "DIR", "--total", "2", "extra"}, []string{"plan.json"}, 2},
+		{"split with a stray argument", suite, []string{"split", "--dir", "DIR", "--index", "0", "--total", "1", "extra"}, split, 2},
+		{"split with no machines", suite, []string{"split", "--dir", "DIR", "--index", "0", "--total", "0"}, split, 2},
+		{"split with an empty run ID", suite, []string{"split", "--dir", "DIR", "--index", "0", "--total", "1", "--run-id", ""}, split, 2},
+		{"split with an index out of range", suite, []string{"split", "--dir", "DIR", "--index", "3", "--total", "1"}, []string{"manifest-3.json", "report-3.json"}, 2},
+		{"record with an unknown format", "", []string{"record", "--dir", "DIR", "--index", "0", "--format", "bogus", lines}, []string{"report-0.json"}, 2},
+		{"record with an unknown file source", "", []string{"record", "--dir", "DIR", "--index", "0", "--file-from", "bogus", lines}, []string{"report-0.json"}, 2},
+		{"record with an absolute path prefix", "", []string{"record", "--dir", "DIR", "--index", "0", "--path-prefix", "/abs", lines}, []string{"report-0.json"}, 2},
+		{"record with a bad report", "", []string{"record", "--dir", "DIR", "--index", "0", badXML}, []string{"report-0.json"}, 2},
+		{"status without a token", "", status, []string{"report-0.json"}, 2},
 	}
 
-	if _, err := os.Stat(filepath.Join(dir, "plan.json")); err == nil {
-		t.Fatal("stale plan.json remained after failed plan")
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			for _, name := range tc.files {
+				put(t, filepath.Join(dir, name), []byte("{}"))
+			}
+
+			if code, _, stderr := bunpo(t, tc.stdin, withDir(tc.args, dir)...); code != tc.wantCode {
+				t.Fatalf("exit %d; want %d\n%s", code, tc.wantCode, stderr)
+			}
+
+			for _, name := range tc.files {
+				if _, err := os.Stat(filepath.Join(dir, name)); err == nil {
+					t.Errorf("%s is left after the failed call", name)
+				}
+			}
+		})
 	}
+
+	t.Run("help", func(t *testing.T) {
+		for _, args := range [][]string{{"plan", "--dir", "DIR"}, {"split", "--dir", "DIR"}, {"record", "--dir", "DIR"}, status} {
+			dir := t.TempDir()
+			for _, name := range []string{"plan.json", "manifest-0.json", "report-0.json"} {
+				put(t, filepath.Join(dir, name), []byte("{}"))
+			}
+
+			if code, _, stderr := bunpo(t, "", append(withDir(args, dir), "-h")...); code != 0 {
+				t.Fatalf("%s -h exited %d\n%s", args[0], code, stderr)
+			}
+
+			entries, err := os.ReadDir(dir)
+			if err != nil || len(entries) != 3 {
+				t.Errorf("%s -h left %d of 3 files (%v)", args[0], len(entries), err)
+			}
+		}
+	})
+
+	t.Run("missing directory", func(t *testing.T) {
+		dir := filepath.Join(t.TempDir(), "missing")
+		if code, _, _ := bunpo(t, suite, "plan", "--dir", dir, "--total", "0"); code != 2 {
+			t.Fatalf("exit %d; want 2", code)
+		}
+
+		if _, err := os.Stat(dir); err == nil {
+			t.Error("a failed plan created its directory")
+		}
+	})
 }
 
-func TestRecordRemovesStaleReportOnFailure(t *testing.T) {
-	dir := t.TempDir()
-	mustBunpo(t, suite, "split", "--dir", dir, "--index", "0", "--total", "1")
-
-	good := filepath.Join(t.TempDir(), "good.txt")
-	put(t, good, []byte("tests/a.py 10\ntests/b.py 10\ntests/c.py 10\ntests/d.py 10\n"))
-	mustBunpo(t, "", "record", "--dir", dir, "--index", "0", "--format", "lines", good)
-
-	bad := filepath.Join(t.TempDir(), "bad.xml")
-	put(t, bad, []byte("not XML"))
-	if code, _, _ := bunpo(t, "", "record", "--dir", dir, "--index", "0", bad); code != 2 {
-		t.Fatalf("record with bad XML exited %d; want 2", code)
+// withDir returns args with every "DIR" replaced by dir.
+func withDir(args []string, dir string) []string {
+	out := slices.Clone(args)
+	for i, a := range out {
+		if a == "DIR" {
+			out[i] = dir
+		}
 	}
 
-	if _, err := os.Stat(filepath.Join(dir, "report-0.json")); err == nil {
-		t.Fatal("stale report-0.json remained after failed record")
-	}
-	if code, _, _ := bunpo(t, "", "merge", "--dir", dir); code != 1 {
-		t.Fatalf("merge after failed record exited %d; want 1", code)
-	}
+	return out
 }
 
 func TestFormatMS(t *testing.T) {
@@ -599,10 +793,14 @@ func TestReusedDirectory(t *testing.T) {
 	times := filepath.Join(t.TempDir(), "times.txt")
 	put(t, times, []byte("tests/a.py 19\ntests/b.py 5\ntests/c.py 5\ntests/d.py 5\n"))
 
-	split := func(dir string) []string { return []string{"split", "--dir", dir, "--index", "0", "--total", "1"} }
-	record := func(dir string) []string {
-		return []string{"record", "--dir", dir, "--index", "0", "--format", "lines", times}
+	split := func(dir string) []string {
+		return []string{"split", "--dir", "DIR", "--dir", dir, "--index", "0", "--total", "1"}
 	}
+
+	record := func(dir string) []string {
+		return []string{"record", "--dir", "DIR", "--dir", dir, "--index", "0", "--format", "lines", times}
+	}
+
 	merge := func(dir string) []string { return []string{"merge", "--dir", dir} }
 
 	type step func(string) []string
@@ -662,6 +860,7 @@ func TestWriteFile(t *testing.T) {
 
 	// A destination that cannot be replaced fails, and the temporary file goes.
 	put(t, filepath.Join(dir, "busy", "keep"), nil)
+
 	if err := writeFile(root, "busy", []byte("x")); err == nil {
 		t.Fatal("writeFile replaced a directory")
 	}
@@ -691,16 +890,19 @@ func TestMergeRejects(t *testing.T) {
 			name:    "no reports",
 			wantMsg: "no run reports",
 		},
+
 		{
 			name:    "a machine's report is missing",
 			reports: map[int][]byte{0: report(0, 3, nil), 2: report(2, 3, nil)},
 			wantMsg: "no run report from machine 1 of 3",
 		},
+
 		{
 			name:    "multiple machines' reports are missing",
 			reports: map[int][]byte{0: report(0, 3, nil)},
 			wantMsg: "no run report from machines 1, 2 of 3",
 		},
+
 		{
 			name: "a file in two reports",
 			reports: map[int][]byte{
@@ -709,6 +911,7 @@ func TestMergeRejects(t *testing.T) {
 			},
 			wantMsg: `"a.py" appears in reports`,
 		},
+
 		{
 			name:    "machine counts disagree",
 			reports: map[int][]byte{0: report(0, 2, nil), 1: report(1, 3, nil)},
@@ -756,8 +959,9 @@ func TestExitCodes(t *testing.T) {
 	put(t, filepath.Join(newer, "timings.json"), []byte(`{"version":9}`))
 
 	split := func(dir string, extra ...string) []string {
-		return append([]string{"split", "--dir", dir}, extra...)
+		return append([]string{"split", "--dir", "DIR", "--dir", dir}, extra...)
 	}
+
 	queueEnv := func(k string) string {
 		switch k {
 		case "BUNPO_QUEUE_TOKEN":
@@ -778,12 +982,12 @@ func TestExitCodes(t *testing.T) {
 	}{
 		{"no command", "", nil, nil, 2},
 		{"help", "", []string{"help"}, nil, 0},
-		{"command help", "", []string{"split", "-h"}, nil, 0},
+		{"command help", "", []string{"split", "--dir", "DIR", "-h"}, nil, 0},
 		{"version", "", []string{"version"}, nil, 0},
 		{"version flag", "", []string{"-version"}, nil, 0},
 		{"version long flag", "", []string{"--version"}, nil, 0},
 		{"unknown command", "", []string{"shuffle"}, nil, 2},
-		{"unknown flag", "", []string{"split", "--machines", "2"}, nil, 2},
+		{"unknown flag", "", []string{"split", "--dir", "DIR", "--machines", "2"}, nil, 2},
 		{"missing index", suite, split(dir, "--total", "2"), nil, 2},
 		{"index out of range", suite, split(dir, "--index", "2", "--total", "2"), nil, 2},
 		{"invalid identifier", "/abs/a.py\n", split(dir, "--index", "0", "--total", "2"), nil, 2},
@@ -792,64 +996,76 @@ func TestExitCodes(t *testing.T) {
 		{"carriage return without a newline", "a.py\r", split(dir, "--index", "0", "--total", "2"), nil, 2},
 		// A discovery command that found nothing must not pass with no tests run.
 		{"empty test list to split", "", split(dir, "--index", "0", "--total", "2"), nil, 2},
-		{"blank test list to plan", "\n\n", []string{"plan", "--dir", dir, "--total", "2"}, nil, 2},
+		{"blank test list to plan", "\n\n", []string{"plan", "--dir", "DIR", "--dir", dir, "--total", "2"}, nil, 2},
 		{"empty test list to verify", "", []string{"verify", "--dir", dir}, nil, 2},
 		{"split from a missing plan", "", split(dir, "--index", "0", "--plan"), nil, 2},
 		{"timing file from a newer release", suite, split(newer, "--index", "0", "--total", "1"), nil, 2},
 		{"merge in a missing directory", "", []string{"merge", "--dir", filepath.Join(dir, "nope")}, nil, 2},
 		// Live-queue (--queue) usage errors.
 		{"queue help", "", []string{"--queue", "-h"}, nil, 0},
+
 		{
 			"queue missing build", suite,
 			[]string{"--queue", "http://127.0.0.1:8080", "--total", "1", "--report", "r.xml", "--", "true"},
 			queueEnv, 2,
 		},
+
 		{
 			"queue invalid build", suite,
 			[]string{"--queue", "http://127.0.0.1:8080", "--build", "../bad", "--total", "1", "--report", "r.xml", "--", "true"},
 			queueEnv, 2,
 		},
+
 		{
 			"queue missing token", suite,
 			[]string{"--queue", "http://127.0.0.1:8080", "--build", "b1", "--total", "1", "--report", "r.xml", "--", "true"},
 			noEnv, 2,
 		},
+
 		{"queue status missing token", "", []string{"--queue", "http://127.0.0.1:8080", "--build", "b1", "--status"}, noEnv, 2},
+
 		{
 			"queue plain http to remote host", suite,
 			[]string{"--queue", "http://queue.example.com", "--build", "b1", "--total", "1", "--report", "r.xml", "--", "true"},
 			queueEnv, 2,
 		},
+
 		{
 			"queue missing report", suite,
 			[]string{"--queue", "http://127.0.0.1:8080", "--build", "b1", "--total", "1", "--", "true"},
 			queueEnv, 2,
 		},
+
 		{
 			"queue bad format", suite,
 			[]string{"--queue", "http://127.0.0.1:8080", "--build", "b1", "--total", "1", "--report", "r.xml", "--format", "yaml", "--", "true"},
 			queueEnv, 2,
 		},
+
 		{
 			"queue total 0", suite,
 			[]string{"--queue", "http://127.0.0.1:8080", "--build", "b1", "--total", "0", "--report", "r.xml", "--", "true"},
 			queueEnv, 2,
 		},
+
 		{
 			"queue index out of range", suite,
 			[]string{"--queue", "http://127.0.0.1:8080", "--build", "b1", "--total", "2", "--index", "256", "--report", "r.xml", "--", "true"},
 			queueEnv, 2,
 		},
+
 		{
 			"queue lease-ttl 0", suite,
 			[]string{"--queue", "http://127.0.0.1:8080", "--build", "b1", "--total", "1", "--report", "r.xml", "--lease-ttl", "0s", "--", "true"},
 			queueEnv, 2,
 		},
+
 		{
 			"queue no command after --", suite,
 			[]string{"--queue", "http://127.0.0.1:8080", "--build", "b1", "--total", "1", "--report", "r.xml", "--"},
 			queueEnv, 2,
 		},
+
 		{
 			"queue extra argument with --status", "",
 			[]string{"--queue", "http://127.0.0.1:8080", "--build", "b1", "--status", "extra"},
@@ -863,6 +1079,7 @@ func TestExitCodes(t *testing.T) {
 			if getenv == nil {
 				getenv = noEnv
 			}
+
 			var stdout, stderr bytes.Buffer
 			if code := run(tc.args, strings.NewReader(tc.stdin), &stdout, &stderr, getenv); code != tc.want {
 				t.Fatalf("exit %d; want %d\n%s", code, tc.want, stderr.String())

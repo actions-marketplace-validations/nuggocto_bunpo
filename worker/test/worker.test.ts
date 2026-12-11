@@ -1,7 +1,8 @@
 import { env, exports } from "cloudflare:workers";
 import { evictDurableObject, listDurableObjectIds, runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
 import { describe, expect, it, vi } from "vitest";
-import { BuildDO, INDEX_RETRY_INTERVAL_MS, RETENTION_MS } from "../src/build-do.ts";
+import { BuildDO, INDEX_RETRY_INTERVAL_MS, MAX_INDEX_ALARM_RETRIES, RETENTION_MS } from "../src/build-do.ts";
+import { INDEX_NAME, MAX_INDEX_BUILDS } from "../src/index-core.ts";
 import workerEntry from "../src/index.ts";
 
 const WRITE_TOKEN = "test-write-token-0123456789abcdef";
@@ -41,6 +42,7 @@ async function req(
   const headers: Record<string, string> = {};
   if (token) headers["Authorization"] = `Bearer ${token}`;
   if (body !== undefined) headers["Content-Type"] = "application/json; charset=utf-8";
+
   const resp = await exports.default.fetch(`http://localhost${path}`, {
     method,
     headers,
@@ -174,7 +176,10 @@ describe("Cloudflare Worker auth, config, streaming bounds, and Durable Object l
     const bid = "unknown-empty-db-check";
     const r = await req("GET", `/api/v1/builds/${bid}`, READ_TOKEN);
     expect(r.status).toBe(404);
-    expect((r.json["error"] as { code: string }).code).toBe("build_not_found");
+    const errBody = r.json["error"] as { code: string; message: string };
+    expect(errBody.code).toBe("build_not_found");
+    expect(errBody.message).toBe("build not initialized");
+    expect(errBody.message).not.toContain("build_not_found");
 
     const stub = env.BUILD_DO.get(env.BUILD_DO.idFromName(bid));
     const inspection = await runInDurableObject(stub, async (_inst, state) => {
@@ -304,7 +309,7 @@ describe("Cloudflare Worker auth, config, streaming bounds, and Durable Object l
     const initR = await stub.init(bid, initRaw, now);
     expect(initR.status).toBe(200);
 
-    // Runner A leases tests/a.py and heartbeats twice (forcing a lease_deadlines meta write), then dies.
+    // Runner A leases tests/a.py and heartbeats once past grace (forcing a lease_deadlines meta write), then dies.
     const lA = await stub.lease(
       JSON.stringify({ version: 1, runner_id: "runner-a", machine_index: 0, request_id: "a-1" }),
       now,
@@ -313,7 +318,7 @@ describe("Cloudflare Worker auth, config, streaming bounds, and Durable Object l
     const leaseA = JSON.parse(lA.body) as { lease_id: number; attempts: { test: string }[] };
     expect(leaseA.attempts[0]!.test).toBe("tests/a.py");
 
-    // Heartbeat past grace triggers one meta write; then runner A stops forever.
+    // Advance past grace so this heartbeat persists lease_deadlines; then runner A stops.
     now += 10_000;
     const hbA = await stub.heartbeat(
       JSON.stringify({ version: 1, runner_id: "runner-a", lease_id: leaseA.lease_id }),
@@ -351,9 +356,9 @@ describe("Cloudflare Worker auth, config, streaming bounds, and Durable Object l
       now + 100,
     );
 
-    // Now Runner B polls every 12 s with a full DO eviction before EVERY poll.
+    // Runner B polls every 12 s with a full DO eviction before each poll.
     // Under the old reset-on-wake rule this stayed "wait" forever; under LeaseDeadlineTracker
-    // runner-a's lease MUST expire by lastRealDeadlineA + graceMS.
+    // runner-a's lease expires by lastRealDeadlineA + graceMS.
     let reapedAt: number | null = null;
     for (let poll = 1; poll <= 5; poll++) {
       now += 12_000;
@@ -431,7 +436,7 @@ describe("Cloudflare Worker auth, config, streaming bounds, and Durable Object l
     const listedAfter = await idxStub.list(finishedAt + RETENTION_MS + 1);
     expect(listedAfter.find((b) => b.build_id === bid)).toBeUndefined();
 
-    // Immediately re-init the same build ID after deleteAll (no eviction in between!).
+    // Immediately re-init the same build ID after deleteAll (no eviction in between).
     const reInit = await req("POST", `/api/v1/builds/${bid}/init`, WRITE_TOKEN, makeInitBody());
     expect(reInit.status).toBe(200);
     expect(reInit.json["created"]).toBe(true);
@@ -639,7 +644,11 @@ describe("Cloudflare Worker auth, config, streaming bounds, and Durable Object l
     let now = Date.now();
     const initR = await stub.init(
       bid,
-      makeInitBody({ tests: ["only.py"], predictions_ms: [100], config: { machines: 1, lease_ttl_ms: 30_000, build_timeout_ms: 300_000, max_attempts: 3, max_batch: 1 } }),
+      makeInitBody({
+        tests: ["only.py"],
+        predictions_ms: [100],
+        config: { machines: 1, lease_ttl_ms: 30_000, build_timeout_ms: 300_000, max_attempts: 3, max_batch: 1 },
+      }),
       now,
     );
     expect(initR.status).toBe(200);
@@ -947,7 +956,7 @@ describe("Cloudflare Worker auth, config, streaming bounds, and Durable Object l
       now + 100,
     );
 
-    // Evict and wake -> verdict-only mismatch (running vs passed, has_conflicts=false) MUST repair BuildIndex!
+    // Evict and wake: a verdict-only mismatch (running vs passed, has_conflicts=false) repairs BuildIndex.
     await evictDurableObject(stub);
     const st = await req("GET", `/api/v1/builds/${bid}`, READ_TOKEN);
     expect(st.status).toBe(200);
@@ -1080,5 +1089,351 @@ describe("Cloudflare Worker auth, config, streaming bounds, and Durable Object l
     await stubDown.runAlarmAt(deleteAt);
     const finalAlarm = await runInDurableObject(stubDown, async (_inst, state) => state.storage.getAlarm());
     expect(finalAlarm).toBeNull();
+  });
+
+  it("syncs live failed and unresolved counts to BuildIndex throttled to 5 s and never skips final sync", async () => {
+    const bid = "live-counts-throttle";
+    const stub = env.BUILD_DO.get(env.BUILD_DO.idFromName(bid));
+    let now = Date.now();
+
+    const initR = await stub.init(
+      bid,
+      makeInitBody({
+        config: { machines: 1, lease_ttl_ms: 30_000, build_timeout_ms: 300_000, max_attempts: 1, max_batch: 1 },
+        tests: ["t/1.py", "t/2.py", "t/3.py", "t/4.py"],
+        predictions_ms: [400, 300, 200, 100],
+      }),
+      now,
+    );
+    expect(initR.status).toBe(200);
+
+    const reportOne = async (reqID: string, outcome: "failed" | "error" | "passed", atMS: number) => {
+      const l = JSON.parse(
+        (await stub.lease(JSON.stringify({ version: 1, runner_id: "r1", machine_index: 0, request_id: reqID }), atMS))
+          .body,
+      ) as { lease_id: number; attempts: { attempt_id: string; test_index: number; generation: number }[] };
+      const a = l.attempts[0]!;
+      const rep = await stub.report(
+        JSON.stringify({
+          version: 1,
+          runner_id: "r1",
+          lease_id: l.lease_id,
+          results: [
+            {
+              attempt_id: a.attempt_id,
+              test_index: a.test_index,
+              generation: a.generation,
+              outcome,
+              timed: outcome === "passed",
+              duration_ms: outcome === "passed" ? 50 : 0,
+            },
+          ],
+        }),
+        atMS,
+      );
+      expect(rep.status).toBe(200);
+    };
+
+    const getIndexRow = async () => {
+      const list = await req("GET", "/api/v1/builds", READ_TOKEN);
+      return (
+        list.json["builds"] as {
+          build_id: string;
+          verdict: string;
+          failed_count: number;
+          unresolved_count: number;
+        }[]
+      ).find((b) => b.build_id === bid);
+    };
+
+    // 1) Past 5 s after init: first failure syncs live while build is still running.
+    now += 6_000;
+    await reportOne("q1", "failed", now);
+    await expect
+      .poll(async () => {
+        const row = await getIndexRow();
+        return row ? `${row.verdict}:${row.failed_count}:${row.unresolved_count}` : "missing";
+      })
+      .toBe("running:1:0");
+
+    // 2) Only 2 s later (< 5 s throttle): second failure (error with max_attempts=1 -> unresolved)
+    // must NOT trigger another BuildIndex upsert while still running.
+    now += 2_000;
+    await reportOne("q2", "error", now);
+    const rowThrottled = await getIndexRow();
+    expect(rowThrottled?.verdict).toBe("running");
+    expect(rowThrottled?.failed_count).toBe(1);
+    expect(rowThrottled?.unresolved_count).toBe(0);
+
+    // 3) Advance 3 s more (5 s since last sync): the lease at t+5s flushes q2's
+    // pending unresolved count (running:1:1), and q3's report at the same timestamp
+    // is throttled by the fresh 5 s window.
+    now += 3_000;
+    await reportOne("q3", "failed", now);
+    await expect
+      .poll(async () => {
+        const row = await getIndexRow();
+        return row ? `${row.verdict}:${row.failed_count}:${row.unresolved_count}` : "missing";
+      })
+      .toBe("running:1:1");
+
+    // 4) Only 1 s later (< 5 s throttle): last test fails and finishes the build.
+    // Final state must NEVER be skipped by the throttle and includes both q3 and q4.
+    now += 1_000;
+    await reportOne("q4", "failed", now);
+    const rowFinal = await getIndexRow();
+    expect(rowFinal?.verdict).toBe("failed");
+    expect(rowFinal?.failed_count).toBe(3);
+    expect(rowFinal?.unresolved_count).toBe(1);
+  });
+
+  it.each(["heartbeat", "lease-replay"] as const)(
+    "preserves promised deadline across DO eviction after backward clock step (%s)",
+    async (mode) => {
+      const ttlMS = 10_000;
+      const bid = `clamped-clock-wake-${mode}`;
+      const stub = env.BUILD_DO.get(env.BUILD_DO.idFromName(bid));
+      const t0 = 100_000;
+
+      const initR = await stub.init(
+        bid,
+        makeInitBody({
+          config: { machines: 2, lease_ttl_ms: ttlMS, build_timeout_ms: 300_000, max_attempts: 3, max_batch: 1 },
+          tests: ["tests/a.py", "tests/b.py"],
+          predictions_ms: [200, 100],
+        }),
+        t0,
+      );
+      expect(initR.status).toBe(200);
+
+      // Runner A takes lease 1 at t0 = 100_000 (granted deadline = 110_000).
+      const leaseAReq = JSON.stringify({ version: 1, runner_id: "runner-a", machine_index: 0, request_id: "req-a" });
+      const lA = await stub.lease(leaseAReq, t0);
+      expect(lA.status).toBe(200);
+      const leaseA = JSON.parse(lA.body) as { lease_id: number; deadline_ms: number };
+      expect(leaseA.deadline_ms).toBe(110_000);
+
+      // Runner B advances persisted lastSeenMS to 106_000.
+      const lB = await stub.lease(
+        JSON.stringify({ version: 1, runner_id: "runner-b", machine_index: 1, request_id: "req-b" }),
+        106_000,
+      );
+      expect(lB.status).toBe(200);
+
+      // Clock steps backward to t0 = 100_000 (< lastSeenMS 106_000):
+      // server promises deadline from clamped clock = 106_000 + 10_000 = 116_000.
+      let promisedDeadline: number;
+      if (mode === "heartbeat") {
+        const hb = await stub.heartbeat(
+          JSON.stringify({ version: 1, runner_id: "runner-a", lease_id: leaseA.lease_id }),
+          t0,
+        );
+        expect(hb.status).toBe(200);
+        const parsed = JSON.parse(hb.body) as { held: boolean; deadline_ms: number };
+        expect(parsed.held).toBe(true);
+        promisedDeadline = parsed.deadline_ms;
+      } else {
+        const replay = await stub.lease(leaseAReq, t0);
+        expect(replay.status).toBe(200);
+        const parsed = JSON.parse(replay.body) as { status: string; lease_id: number; deadline_ms: number };
+        expect(parsed.status).toBe("leased");
+        expect(parsed.lease_id).toBe(leaseA.lease_id);
+        promisedDeadline = parsed.deadline_ms;
+      }
+      expect(promisedDeadline).toBe(116_000);
+
+      // Evict and wake the DO, then inspect restored effective deadline and persisted ungraced meta.
+      await evictDurableObject(stub);
+      const restored = await runInDurableObject(stub, async (inst: BuildDO, state) => {
+        const leases = (inst as unknown as { state: { leases: { deadline_ms: number }[] } }).state.leases;
+        const rows = state.storage.sql
+          .exec<{ v: string }>("SELECT v FROM meta WHERE k = 'lease_deadlines'")
+          .toArray();
+        const persisted = rows.length > 0 ? (JSON.parse(rows[0]!.v) as Record<string, number>) : null;
+        return {
+          effectiveDeadline: leases[leaseA.lease_id - 1]!.deadline_ms,
+          persistedBase: persisted?.[String(leaseA.lease_id)] ?? null,
+        };
+      });
+
+      expect(restored.effectiveDeadline, "restored effective deadline must be >= promised deadline").toBeGreaterThanOrEqual(
+        promisedDeadline,
+      );
+      expect(restored.persistedBase, "persisted base must stay ungraced at promised deadline").toBe(promisedDeadline);
+
+      // Lease must still be held at (promisedDeadline - 1).
+      const check = await stub.heartbeat(
+        JSON.stringify({ version: 1, runner_id: "runner-a", lease_id: leaseA.lease_id }),
+        promisedDeadline - 1,
+      );
+      expect(check.status).toBe(200);
+      const checkParsed = JSON.parse(check.body) as { held: boolean; deadline_ms: number };
+      expect(checkParsed.held, "lease expired before promised deadline").toBe(true);
+      expect(checkParsed.deadline_ms).toBeGreaterThanOrEqual(promisedDeadline);
+    },
+  );
+
+  it("rejects non-JSON Content-Type with 400 invalid_request", async () => {
+    const resp = await exports.default.fetch("http://localhost/api/v1/builds/ct-bad/init", {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${WRITE_TOKEN}`,
+        "Content-Type": "text/plain",
+      },
+      body: makeInitBody(),
+    });
+    expect(resp.status).toBe(400);
+    const body = (await resp.json()) as { error: { code: string } };
+    expect(body.error.code).toBe("invalid_request");
+  });
+
+  it("caps BuildIndex at 200 builds in SQLite and skips already-expired upserts", async () => {
+    const idx = env.BUILD_INDEX.get(env.BUILD_INDEX.idFromName(INDEX_NAME));
+    const now = 10_000_000;
+
+    // Insert 205 non-expired finished builds; oldest 5 must be evicted from both memory and SQLite.
+    for (let i = 0; i < MAX_INDEX_BUILDS + 5; i++) {
+      await idx.upsert(
+        {
+          build_id: `cap-${String(i).padStart(3, "0")}`,
+          verdict: "passed",
+          created_at_ms: now + i * 10,
+          finished_at_ms: now + i * 10 + 5,
+          test_count: 1,
+          failed_count: 0,
+          unresolved_count: 0,
+          has_conflicts: false,
+          expires_at_ms: now + 100_000,
+        },
+        now,
+      );
+    }
+
+    // Already-expired incoming entry must not enter memory or SQLite.
+    await idx.upsert(
+      {
+        build_id: "already-expired",
+        verdict: "passed",
+        created_at_ms: now + 99_000,
+        finished_at_ms: now + 99_001,
+        test_count: 1,
+        failed_count: 0,
+        unresolved_count: 0,
+        has_conflicts: false,
+        expires_at_ms: now - 1,
+      },
+      now,
+    );
+
+    const listed = await idx.list(now);
+    expect(listed.length).toBe(MAX_INDEX_BUILDS);
+    expect(listed.some((b) => b.build_id === "cap-000")).toBe(false);
+    expect(listed.some((b) => b.build_id === "already-expired")).toBe(false);
+    expect(listed.some((b) => b.build_id === `cap-${String(MAX_INDEX_BUILDS + 4).padStart(3, "0")}`)).toBe(true);
+
+    const sqlCount = await runInDurableObject(idx, async (_inst, state) => {
+      const row = state.storage.sql.exec<{ c: number }>("SELECT COUNT(*) AS c FROM builds").one();
+      return row.c;
+    });
+    expect(sqlCount).toBe(MAX_INDEX_BUILDS);
+
+    // An already-expired upsert for an existing live entry must remove it from
+    // both in-memory state and SQLite (where the stored expires_at_ms is still > now).
+    const liveID = `cap-${String(MAX_INDEX_BUILDS + 4).padStart(3, "0")}`;
+    await idx.upsert(
+      {
+        build_id: liveID,
+        verdict: "passed",
+        created_at_ms: now,
+        finished_at_ms: now + 5,
+        test_count: 1,
+        failed_count: 0,
+        unresolved_count: 0,
+        has_conflicts: false,
+        expires_at_ms: now - 1,
+      },
+      now,
+    );
+
+    const listedAfter = await idx.list(now);
+    expect(listedAfter.some((b) => b.build_id === liveID)).toBe(false);
+    const sqlRowAfter = await runInDurableObject(idx, async (_inst, state) => {
+      const row = state.storage.sql
+        .exec<{ c: number }>("SELECT COUNT(*) AS c FROM builds WHERE build_id = ?", liveID)
+        .one();
+      return row.c;
+    });
+    expect(sqlRowAfter).toBe(0);
+  });
+
+  it("resets index retry attempts when a running build becomes terminal and preserves retention alarm", async () => {
+    const bid = "terminal-retry-reset";
+    const stub = env.BUILD_DO.get(env.BUILD_DO.idFromName(bid));
+    let now = Date.now();
+
+    // Make BuildIndex fail from the start so running retries exhaust MAX_INDEX_ALARM_RETRIES.
+    await runInDurableObject(stub, async (inst: BuildDO) => {
+      const target = inst as unknown as { env: { BUILD_INDEX: unknown } };
+      target.env = {
+        ...target.env,
+        BUILD_INDEX: {
+          idFromName: () => "broken",
+          get: () => ({
+            upsert: async () => {
+              throw new Error("outage");
+            },
+          }),
+        },
+      };
+    });
+
+    const initR = await stub.init(
+      bid,
+      makeInitBody({
+        tests: ["only.py"],
+        predictions_ms: [100],
+        config: { machines: 1, lease_ttl_ms: 60_000, build_timeout_ms: 10_000_000, max_attempts: 1, max_batch: 1 },
+      }),
+      now,
+    );
+    expect(initR.status).toBe(200);
+
+    // Burn through remaining retry attempts while running.
+    for (let i = 1; i < MAX_INDEX_ALARM_RETRIES; i++) {
+      now += 60_000;
+      await stub.runAlarmAt(now);
+    }
+
+    const beforeFinish = await runInDurableObject(
+      stub,
+      async (inst: BuildDO) => (inst as unknown as { indexRetryAttempts: number }).indexRetryAttempts,
+    );
+    expect(beforeFinish).toBe(MAX_INDEX_ALARM_RETRIES);
+
+    // Finish the build while BuildIndex is still down: retry budget must reset so
+    // terminal sync gets a fresh retry alarm rather than jumping straight to +7d.
+    const leaseR = await stub.lease(
+      JSON.stringify({ version: 1, runner_id: "runner-a", machine_index: 0, request_id: "q1" }),
+      now,
+    );
+    const leaseID = (JSON.parse(leaseR.body) as { lease_id: number }).lease_id;
+    now += 100;
+    const repR = await stub.report(
+      JSON.stringify({
+        version: 1,
+        runner_id: "runner-a",
+        lease_id: leaseID,
+        results: [{ attempt_id: "0.1", test_index: 0, generation: 1, outcome: "passed", timed: true, duration_ms: 50 }],
+      }),
+      now,
+    );
+    expect(repR.status).toBe(200);
+
+    const afterFinish = await runInDurableObject(stub, async (inst: BuildDO, state) => ({
+      attempts: (inst as unknown as { indexRetryAttempts: number }).indexRetryAttempts,
+      alarm: await state.storage.getAlarm(),
+    }));
+    expect(afterFinish.attempts).toBe(1);
+    expect(afterFinish.alarm).toBe(now + INDEX_RETRY_INTERVAL_MS);
   });
 });

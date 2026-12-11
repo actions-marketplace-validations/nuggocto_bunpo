@@ -1,7 +1,7 @@
-// Seeded Deterministic Simulation Test driving the REAL SQLite BuildDO inside
+// Seeded deterministic simulation test driving the real SQLite BuildDO inside
 // local workerd with evictDurableObject() injected at seeded points (including
-// after EVERY request with a dead runner), asserting every single response
-// matches the pure TypeScript core + LeaseDeadlineTracker byte-for-byte.
+// after every request with a dead runner), asserting every response matches the
+// pure TypeScript core and LeaseDeadlineTracker byte-for-byte.
 //
 // Replay a single failing seed:
 //   BUNPO_DO_DST_SEED=<seed> npm run test:do
@@ -122,14 +122,15 @@ async function runSeedThroughRealDO(seed: number, opts: DstOptions): Promise<voi
   };
 
   const extendOracleLease = (leaseID: number, promisedDeadlineMS: number, atMS: number) => {
-    const snap = tracker.planExtend(leaseID, atMS, oracle.config.lease_ttl_ms);
+    const clampedAtMS = Math.max(atMS, oracle.lastSeenMS);
+    const snap = tracker.planExtend(leaseID, clampedAtMS, oracle.config.lease_ttl_ms);
     if (snap !== null) {
       storedDeadlines = snap;
       tracker.commitPersist(snap);
     }
     const prevReal = lastRealDeadlines.get(leaseID) ?? 0;
-    if (atMS + oracle.config.lease_ttl_ms > prevReal) {
-      lastRealDeadlines.set(leaseID, atMS + oracle.config.lease_ttl_ms);
+    if (clampedAtMS + oracle.config.lease_ttl_ms > prevReal) {
+      lastRealDeadlines.set(leaseID, clampedAtMS + oracle.config.lease_ttl_ms);
     }
     extendLease(oracle, leaseID, promisedDeadlineMS);
   };
@@ -141,6 +142,7 @@ async function runSeedThroughRealDO(seed: number, opts: DstOptions): Promise<voi
     await evictDurableObject(stub);
     currentlyEvicted = true;
     evictedCount++;
+
     if (oracle.initialized) {
       const activeSeeds: ActiveLeaseSeed[] = [];
       for (const l of oracle.leases) {
@@ -179,6 +181,7 @@ async function runSeedThroughRealDO(seed: number, opts: DstOptions): Promise<voi
         `seed ${seed} (evictions=${evictedCount}) @ ${stepLabel}: status=${doReply.status}, want ${expectedStatus}\nDO body: ${doReply.body}`,
       );
     }
+
     const gotCan = canonicalJSON(JSON.parse(doReply.body));
     const wantCan = canonicalJSON(expectedBodyObj);
     if (gotCan !== wantCan) {
@@ -188,7 +191,7 @@ async function runSeedThroughRealDO(seed: number, opts: DstOptions): Promise<voi
     }
   };
 
-  // Step 0: init from runner-0.
+  // Step 0: init from r0.
   const initCmd: InitCommand = {
     build_id: bid,
     runner_id: "r0",

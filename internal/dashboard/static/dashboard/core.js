@@ -136,6 +136,40 @@ export async function fetchRefreshedPages(loader, gen, pathForCursor, pageCount)
   return { stale: false, ok: true, value: { tests, nextCursor: cursor, pagesLoaded } };
 }
 
+export async function refreshBuild(loader, gen, opts) {
+  const { buildID, detailsLastSeenMS, manual, tlPages, testsPages, testsQuery, onStatus } = opts;
+  const enc = encodeURIComponent(buildID);
+  const stRes = await loader.fetch(`/api/v1/builds/${enc}`, gen);
+  if (stRes.stale || !loader.isCurrent(gen)) return { stale: true };
+  if (!stRes.ok) return stRes;
+  const st = stRes.value;
+  if (onStatus) onStatus(st);
+
+  if (!manual && detailsLastSeenMS === st.last_seen_ms) {
+    return { stale: false, ok: true, value: { status: st, detailsLoaded: false, detailsLastSeenMS } };
+  }
+
+  const [tlRes, testsRes] = await Promise.all([
+    fetchRefreshedPages(loader, gen, (c) => `/api/v1/builds/${enc}/tests?cursor=${c}&limit=${PAGE_LIMIT}`, Math.max(1, tlPages)),
+    fetchRefreshedPages(loader, gen, (c) => `/api/v1/builds/${enc}/tests?${testsQuery(c)}`, Math.max(1, testsPages)),
+  ]);
+  if (tlRes.stale || testsRes.stale || !loader.isCurrent(gen)) return { stale: true };
+  if (!tlRes.ok) return tlRes;
+  if (!testsRes.ok) return testsRes;
+
+  return {
+    stale: false,
+    ok: true,
+    value: {
+      status: st,
+      detailsLoaded: true,
+      detailsLastSeenMS: st.last_seen_ms,
+      timeline: tlRes.value,
+      tests: testsRes.value,
+    },
+  };
+}
+
 export function buildTimeline(status, tests, nowMS) {
   const runnerByID = new Map((status?.runners || []).map((r) => [r.runner_id, r]));
   const leases = new Map();
@@ -237,6 +271,19 @@ export function pollStep(state, ev) {
       actions.push({ type: "cancel" });
     }
   };
+  const backOff = (code, retryAfterMS) => {
+    const retryable = code === 0 || code === 429 || (code >= 500 && code < 600);
+    if (!retryable || s.failures + 1 >= MAX_POLL_FAILURES) {
+      s.active = false;
+      s.stoppedReason = retryable ? "max_retries" : "error";
+      cancel();
+      return;
+    }
+    s.failures++;
+    const exp = Math.min(BASE_POLL_MS * 2 ** s.failures, MAX_POLL_MS);
+    const retryAfter = typeof retryAfterMS === "number" && retryAfterMS > 0 ? retryAfterMS : 0;
+    if (s.active && s.visible) schedule(Math.min(Math.max(exp, retryAfter), MAX_POLL_MS));
+  };
 
   switch (ev.type) {
     case "watch":
@@ -288,22 +335,21 @@ export function pollStep(state, ev) {
         schedule(BASE_POLL_MS);
       }
       break;
-    case "response_error": {
+    case "response_error":
       s.inFlight = false;
-      const code = ev.httpStatus;
-      const retryable = code === 0 || code === 429 || (code >= 500 && code < 600);
-      if (!retryable || s.failures + 1 >= MAX_POLL_FAILURES) {
-        s.active = false;
-        s.stoppedReason = retryable ? "max_retries" : "error";
-        cancel();
-        break;
-      }
-      s.failures++;
-      const exp = Math.min(BASE_POLL_MS * 2 ** s.failures, MAX_POLL_MS);
-      const retryAfter = typeof ev.retryAfterMS === "number" && ev.retryAfterMS > 0 ? ev.retryAfterMS : 0;
-      if (s.active && s.visible) schedule(Math.min(Math.max(exp, retryAfter), MAX_POLL_MS));
+      backOff(ev.httpStatus, ev.retryAfterMS);
       break;
-    }
+    case "initial_error":
+      // The first load failed, so the verdict is unknown. Poll as if the
+      // build were running, so a temporary error retries with the same
+      // backoff; the first successful poll sets the real verdict.
+      s.active = true;
+      s.verdict = "running";
+      s.inFlight = false;
+      s.failures = 0;
+      s.stoppedReason = null;
+      backOff(ev.httpStatus, ev.retryAfterMS);
+      break;
   }
   return { state: s, actions };
 }

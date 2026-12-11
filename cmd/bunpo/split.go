@@ -7,36 +7,85 @@ import (
 	"os"
 	"slices"
 
+	"github.com/nuggocto/bunpo/internal/ci"
 	"github.com/nuggocto/bunpo/internal/manifest"
 	"github.com/nuggocto/bunpo/internal/split"
 )
 
-func cmdSplit(args []string, stdin io.Reader, stdout io.Writer, con *console) error {
-	fs := newFlags("split", "split --index N --total M [--dir DIR] [--plan] < tests.txt", con)
+func cmdSplit(args []string, stdin io.Reader, stdout io.Writer, con *console, getenv func(string) string) error {
+	fs := newFlags("split", "split [--index N] [--total M] [--speeds S,...] [--dir DIR] [--plan] [--run-id ID] < tests.txt", con)
 	dir := fs.String("dir", defaultDir, "directory for Bunpō's files")
-	index := fs.Int("index", -1, "this machine's index, from 0 to total-1 (required)")
-	total := fs.Int("total", 0, "number of machines (required unless --plan)")
+	indexFlag := fs.Int("index", 0, "this machine's index, from 0 to total-1 (from BUNPO_INDEX or CI env if unset)")
+	totalFlag := fs.Int("total", 0, "number of machines (from BUNPO_TOTAL or CI env if unset; optional with --plan)")
+	speedsFlag := fs.String("speeds", "", "comma-separated relative speed per machine, e.g. 1.6,1 (from BUNPO_SPEEDS if unset)")
 	fromPlan := fs.Bool("plan", false, "take this machine's share from plan.json instead of stdin")
+	runIDFlag := fs.String("run-id", "", "identifier for this CI run (from BUNPO_RUN_ID or CI env if unset)")
 
 	if err := fs.parse(args); err != nil {
 		return err
 	}
 
-	switch {
-	case fs.NArg() > 0:
+	visited := visitedFlags(fs.FlagSet)
+	env := ci.Detect(getenv, split.MaxMachines)
+
+	// The index names this machine's files. Files from an earlier attempt go
+	// before any check below can fail, so a failure leaves nothing that verify
+	// or merge could mistake for this attempt's files.
+	idx, idxErr := resolveIndex(visited["index"], *indexFlag, env, true, split.MaxMachines)
+	if idxErr == nil && idx.set {
+		if err := removeStale(*dir, manifestName(idx.value), reportName(idx.value)); err != nil {
+			return err
+		}
+	}
+
+	if fs.NArg() > 0 {
 		return fs.fail("unexpected argument %q; the test list comes on stdin", fs.Arg(0))
+	}
 
-	case *total == 0 && !*fromPlan:
-		return fs.fail("--total is required")
+	tot, err := resolveTotal(visited["total"], *totalFlag, env, true, split.MaxMachines)
+	if err != nil {
+		return fs.fail("%v", err)
+	}
 
-	case *total < 0 || *total > split.MaxMachines:
-		return fs.fail("--total must be from 1 to %d", split.MaxMachines)
+	if idxErr != nil {
+		return fs.fail("%v", idxErr)
+	}
 
-	case *index < 0:
-		return fs.fail("--index is required")
+	runID, err := resolveRunID(visited["run-id"], *runIDFlag, env)
+	if err != nil {
+		return fs.fail("%v", err)
+	}
 
-	case *total > 0 && *index >= *total:
-		return fs.fail("--index must be from 0 to %d", *total-1)
+	switch {
+	case !tot.set && !*fromPlan:
+		return fs.fail("--total is required; %s", missingFlagHint("split", env.Recognized))
+
+	case !idx.set:
+		return fs.fail("--index is required; %s", missingFlagHint("split", env.Recognized))
+	}
+
+	if err := checkProviderTotalMismatch(idx, tot, env); err != nil {
+		return fs.fail("%v", err)
+	}
+
+	if tot.set && idx.value >= tot.value {
+		if idx.source == sourceFlag && tot.source == sourceFlag {
+			return fs.fail("--index must be from 0 to %d", tot.value-1)
+		}
+
+		return fs.fail("%s must be from 0 to %d (%s)", idx.indexLabel(), tot.value-1, tot.label())
+	}
+
+	if *fromPlan && visited["speeds"] {
+		return fs.fail("--speeds cannot be used with --plan; pass --speeds to bunpo plan instead")
+	}
+
+	var speeds resolvedSpeeds
+	if !*fromPlan {
+		speeds, err = resolveSpeeds(visited["speeds"], *speedsFlag, env, tot)
+		if err != nil {
+			return fs.fail("%v", err)
+		}
 	}
 
 	root, err := openDir(*dir, !*fromPlan)
@@ -45,21 +94,13 @@ func cmdSplit(args []string, stdin io.Reader, stdout io.Writer, con *console) er
 	}
 	defer root.Close()
 
-	// Files from an earlier attempt on this machine go first, so a failure
-	// anywhere below leaves nothing that verify or merge would take for this
-	// attempt's.
-	for _, name := range []string{manifestName(*index), reportName(*index)} {
-		if err := removeFile(root, name); err != nil {
-			return err
-		}
-	}
-
 	var m manifest.Manifest
 	if *fromPlan {
-		m, err = shareFromPlan(root, *dir, *index, *total, con)
+		m, err = shareFromPlan(root, *dir, idx, tot, runID, con)
 	} else {
-		m, err = shareFromList(root, *dir, stdin, *index, *total, con)
+		m, err = shareFromList(root, *dir, stdin, idx, tot, speeds, runID, con)
 	}
+
 	if err != nil {
 		return err
 	}
@@ -93,6 +134,7 @@ func printTests(stdout io.Writer, ids []string) error {
 		if _, err := w.WriteString(id); err != nil {
 			return err
 		}
+
 		if err := w.WriteByte('\n'); err != nil {
 			return err
 		}
@@ -101,29 +143,41 @@ func printTests(stdout io.Writer, ids []string) error {
 	return w.Flush()
 }
 
-func shareFromList(root *os.Root, dir string, stdin io.Reader, index, total int, con *console) (manifest.Manifest, error) {
-	p, found, err := splitList(root, dir, stdin, total, con)
+func shareFromList(root *os.Root, dir string, stdin io.Reader, idx, tot resolvedInt, speeds resolvedSpeeds, runID resolvedString, con *console) (manifest.Manifest, error) {
+	p, found, err := splitList(root, dir, stdin, tot.value, speeds.values, con)
 	if err != nil {
 		return manifest.Manifest{}, err
 	}
 
-	shard := p.Shards[index]
+	shard := p.Shards[idx.value]
+	machineSpeed := p.Speeds[idx.value]
 	predicted := ""
 	if found && p.Unknown < len(p.Tests) {
-		predicted = ", predicted " + formatMS(p.Loads[index])
+		if fin, ok := split.PredictedFinishMS(p.Loads[idx.value], machineSpeed); ok {
+			predicted = ", predicted " + formatMS(fin)
+		} else {
+			predicted = ", assigned " + formatMS(p.Loads[idx.value])
+		}
 	}
 
-	con.info("machine %d of %d gets %d of %d tests%s", index, total, len(shard), len(p.Tests), predicted)
+	sNote := ""
+	if !p.DefaultSpeeds() {
+		sNote = speedsNote(speeds, p.Speeds)
+	}
+
+	con.info("machine %d of %d%s gets %d of %d tests%s%s%s", idx.value, tot.value, sourceNote(idx, tot), len(shard), len(p.Tests), predicted, sNote, runIDNote(runID))
 
 	return manifest.Manifest{
-		Index:    index,
-		Machines: total,
+		Index:    idx.value,
+		Machines: tot.value,
+		RunID:    runID.value,
+		Speed:    machineSpeed.Text,
 		Digest:   manifest.HexDigest(p.Digest),
 		Tests:    shard,
 	}, nil
 }
 
-func shareFromPlan(root *os.Root, dir string, index, total int, con *console) (manifest.Manifest, error) {
+func shareFromPlan(root *os.Root, dir string, idx, tot resolvedInt, runID resolvedString, con *console) (manifest.Manifest, error) {
 	data, ok, err := readFile(root, planName, manifest.MaxFileBytes)
 	if err != nil {
 		return manifest.Manifest{}, err
@@ -139,34 +193,71 @@ func shareFromPlan(root *os.Root, dir string, index, total int, con *console) (m
 	}
 
 	switch {
-	case total != 0 && total != p.Machines:
-		return manifest.Manifest{}, fmt.Errorf("--total is %d but %s splits for %d machines", total, planName, p.Machines)
+	case tot.set && tot.value != p.Machines:
+		return manifest.Manifest{}, fmt.Errorf("%s but %s splits for %d machines", tot.label(), planName, p.Machines)
 
-	case index >= p.Machines:
-		return manifest.Manifest{}, fmt.Errorf("--index is %d but %s has machines 0 to %d", index, planName, p.Machines-1)
+	case idx.value >= p.Machines:
+		return manifest.Manifest{}, fmt.Errorf("%s but %s has machines 0 to %d", idx.indexLabel(), planName, p.Machines-1)
+
+	case p.RunID != runID.value:
+		return manifest.Manifest{}, checkFailed("%s has run ID %s, but this split has run ID %s",
+			planName, formatRunIDError(p.RunID), formatRunIDError(runID.value))
 	}
 
-	shard := p.Shards[index]
-	con.info("machine %d of %d gets %d tests from %s", index, p.Machines, len(shard), planName)
+	shard := p.Shards[idx.value]
+	machineSpeed := p.Speeds[idx.value]
+	speedSuffix := ""
+	if machineSpeed != split.UnitSpeed.Text {
+		speedSuffix = fmt.Sprintf(", speed %s", machineSpeed)
+	}
+	con.info("machine %d of %d%s gets %d tests from %s%s%s", idx.value, p.Machines, sourceNote(idx, tot), len(shard), planName, speedSuffix, runIDNote(runID))
 
-	return manifest.Manifest{Index: index, Machines: p.Machines, Digest: p.Digest, Tests: shard}, nil
+	return manifest.Manifest{Index: idx.value, Machines: p.Machines, RunID: runID.value, Speed: machineSpeed, Digest: p.Digest, Tests: shard}, nil
 }
 
-func cmdPlan(args []string, stdin io.Reader, _ io.Writer, con *console) error {
-	fs := newFlags("plan", "plan --total M [--dir DIR] < tests.txt", con)
+func cmdPlan(args []string, stdin io.Reader, _ io.Writer, con *console, getenv func(string) string) error {
+	fs := newFlags("plan", "plan [--total M] [--speeds S,...] [--dir DIR] [--run-id ID] < tests.txt", con)
 	dir := fs.String("dir", defaultDir, "directory for Bunpō's files")
-	total := fs.Int("total", 0, "number of machines (required)")
+	totalFlag := fs.Int("total", 0, "number of machines (from BUNPO_TOTAL if unset)")
+	speedsFlag := fs.String("speeds", "", "comma-separated relative speed per machine, e.g. 1.6,1 (from BUNPO_SPEEDS if unset)")
+	runIDFlag := fs.String("run-id", "", "identifier for this CI run (from BUNPO_RUN_ID or CI env if unset)")
 
 	if err := fs.parse(args); err != nil {
 		return err
 	}
 
-	switch {
-	case fs.NArg() > 0:
-		return fs.fail("unexpected argument %q; the test list comes on stdin", fs.Arg(0))
+	// Remove any leftover plan before the checks below, so a failed plan
+	// never leaves an older run's plan behind in a reused directory.
+	if err := removeStale(*dir, planName); err != nil {
+		return err
+	}
 
-	case *total < 1 || *total > split.MaxMachines:
-		return fs.fail("--total is required, from 1 to %d", split.MaxMachines)
+	if fs.NArg() > 0 {
+		return fs.fail("unexpected argument %q; the test list comes on stdin", fs.Arg(0))
+	}
+
+	visited := visitedFlags(fs.FlagSet)
+	env := ci.Detect(getenv, split.MaxMachines)
+
+	// plan runs once outside the parallel jobs, so any CI provider total it
+	// sees describes the wrong job; take --total or BUNPO_TOTAL only.
+	tot, err := resolveTotal(visited["total"], *totalFlag, env, false, split.MaxMachines)
+	if err != nil {
+		return fs.fail("%v", err)
+	}
+
+	runID, err := resolveRunID(visited["run-id"], *runIDFlag, env)
+	if err != nil {
+		return fs.fail("%v", err)
+	}
+
+	if !tot.set {
+		return fs.fail("--total is required; %s", missingFlagHint("plan", env.Recognized))
+	}
+
+	speeds, err := resolveSpeeds(visited["speeds"], *speedsFlag, env, tot)
+	if err != nil {
+		return fs.fail("%v", err)
 	}
 
 	root, err := openDir(*dir, true)
@@ -175,18 +266,18 @@ func cmdPlan(args []string, stdin io.Reader, _ io.Writer, con *console) error {
 	}
 	defer root.Close()
 
-	// Remove any leftover plan first, so a failed plan never leaves an older
-	// run's plan behind in a reused directory.
-	if err := removeFile(root, planName); err != nil {
-		return err
-	}
-
-	p, _, err := splitList(root, *dir, stdin, *total, con)
+	p, _, err := splitList(root, *dir, stdin, tot.value, speeds.values, con)
 	if err != nil {
 		return err
 	}
 
-	plan := manifest.Plan{Machines: *total, Digest: manifest.HexDigest(p.Digest), Shards: p.Shards}
+	plan := manifest.Plan{
+		Machines: tot.value,
+		RunID:    runID.value,
+		Speeds:   split.SpeedTexts(p.Speeds),
+		Digest:   manifest.HexDigest(p.Digest),
+		Shards:   p.Shards,
+	}
 	data, err := manifest.EncodePlan(plan)
 	if err != nil {
 		return err
@@ -196,13 +287,18 @@ func cmdPlan(args []string, stdin io.Reader, _ io.Writer, con *console) error {
 		return err
 	}
 
-	con.info("planned %d tests across %d machines in %s", len(p.Tests), *total, planName)
+	sNote := ""
+	if !p.DefaultSpeeds() {
+		sNote = speedsNote(speeds, p.Speeds)
+	}
+
+	con.info("planned %d tests across %d machines%s%s in %s%s", len(p.Tests), tot.value, sourceNote(resolvedInt{}, tot), sNote, planName, runIDNote(runID))
 	return nil
 }
 
 // splitList reads the test list and the timing file, splits, and prints a
 // summary. It reports whether a timing file existed.
-func splitList(root *os.Root, dir string, stdin io.Reader, total int, con *console) (split.Plan, bool, error) {
+func splitList(root *os.Root, dir string, stdin io.Reader, total int, speeds []split.Speed, con *console) (split.Plan, bool, error) {
 	inv, err := readInventory(stdin)
 	if err != nil {
 		return split.Plan{}, false, err
@@ -213,7 +309,7 @@ func splitList(root *os.Root, dir string, stdin io.Reader, total int, con *conso
 		return split.Plan{}, false, err
 	}
 
-	p, err := split.Split(inv, timings.Durations(), total)
+	p, err := split.SplitWeighted(inv, timings.Durations(), total, speeds)
 	if err != nil {
 		return split.Plan{}, false, err
 	}
@@ -238,14 +334,39 @@ func printSummary(con *console, p split.Plan, found bool, dir string) {
 	}
 
 	if hasKnown && len(p.Tests) > 0 {
-		longest := p.Tests[slices.Index(p.Durations, p.LargestMS())]
-		average := formatMS(p.TotalMS() / int64(p.Machines))
+		longest := safePath(p.Tests[slices.Index(p.Durations, p.LargestMS())])
 
-		con.info("predicted machine loads from %s to %s, average %s; longest file %s at %s",
-			formatMS(slices.Min(p.Loads)), formatMS(slices.Max(p.Loads)), average, longest, formatMS(p.LargestMS()))
+		if p.DefaultSpeeds() {
+			average := formatMS(p.TotalMS() / int64(p.Machines))
+			con.info("predicted machine loads from %s to %s, average %s; longest file %s at %s",
+				formatMS(slices.Min(p.Loads)), formatMS(slices.Max(p.Loads)), average, longest, formatMS(p.LargestMS()))
 
-		if p.Dominant() {
-			con.warn("%s alone takes longer than the average machine load; splitting by file cannot balance this suite", longest)
+			if p.Dominant() {
+				con.warn("%s alone takes longer than the average machine load; splitting by file cannot balance this suite", longest)
+			}
+		} else {
+			finishes := make([]int64, p.Machines)
+			allOK := true
+			for m := range p.Machines {
+				fin, ok := split.PredictedFinishMS(p.Loads[m], p.Speeds[m])
+				if !ok {
+					allOK = false
+					break
+				}
+				finishes[m] = fin
+			}
+
+			if allOK {
+				con.info("predicted finish from %s to %s (speeds %s); longest file %s at %s",
+					formatMS(slices.Min(finishes)), formatMS(slices.Max(finishes)), split.FormatSpeeds(p.Speeds), longest, formatMS(p.LargestMS()))
+			} else {
+				con.info("assigned baseline times from %s to %s (speeds %s); longest file %s at %s",
+					formatMS(slices.Min(p.Loads)), formatMS(slices.Max(p.Loads)), split.FormatSpeeds(p.Speeds), longest, formatMS(p.LargestMS()))
+			}
+
+			if p.Dominant() {
+				con.warn("%s alone exceeds the fastest machine's share of the suite; splitting by file cannot balance this suite", longest)
+			}
 		}
 	}
 

@@ -18,7 +18,7 @@ This document specifies the HTTP JSON protocol, the pure queue state machine, th
   - Unknown object members are rejected (`400 invalid_request`).
   - Missing required members are rejected (`400 invalid_request`). Nullable fields explicitly marked `| null` must still be present as keys.
   - On decode failure, check `"version"` when present so a mismatched protocol version fails with `400 unsupported_version` naming both the received version and `1`.
-  - Duplicate object keys are not part of the wire contract; servers may reject them (the Go server does via `encoding/json/v2`).
+  - Duplicate object keys, non-integer JSON number literals for integer fields (such as `1e2` or `100.0`), and malformed `Content-Type` parameters are not part of the wire contract; servers may reject them (the Go server rejects all three via `encoding/json/v2` and `mime.ParseMediaType`, while the Cloudflare Worker relies on `JSON.parse` and media-type splitting).
 - Every error response has the shape:
 
 ```json
@@ -54,11 +54,11 @@ Trust boundary:
 - Pull requests from forks do not have repository secrets and must use static mode (`bunpo split` / `verify`).
 - The client strips `BUNPO_QUEUE_TOKEN` and `BUNPO_QUEUE_READ_TOKEN` from the test command's environment so untrusted test code cannot trivially call the queue API directly. On some operating systems a same-user child process can still inspect another process's environment, so stripping is a reduction in exposure rather than a hard security boundary.
 - The client refuses plain `http://` URLs except loopback (`localhost`, `127.0.0.1`, `[::1]`) unless `--allow-insecure-http` is passed (which prints a warning to stderr). The client never follows HTTP redirects, bounds every response body, and never prints tokens.
-- The dashboard uses no cookies; it stores only `BUNPO_QUEUE_READ_TOKEN` in `sessionStorage`, sends it in the `Authorization` header, clears token and DOM on sign-out, renders all server data with `textContent`, and is served at `/`, `/builds/{build}` (valid build IDs only), and `/dashboard/{app.js,core.js,style.css,favicon.svg}` with `Content-Security-Policy: default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`, `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`, and `Cache-Control: no-cache` (HTML) or `public, max-age=300` (assets). All `/api/v1/*` routes, `/healthz`, and JSON `404` responses on unknown or traversal paths remain unchanged.
+- The dashboard uses no cookies; it stores only `BUNPO_QUEUE_READ_TOKEN` in `sessionStorage`, sends it in the `Authorization` header, clears token and DOM on sign-out, renders all server data with `textContent`, and is served at `/`, `/index.html`, `/builds/{build}` (valid build IDs only), and `/dashboard/{app.js,core.js,style.css,favicon.svg}` with `Content-Security-Policy: default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`, `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`, and `Cache-Control: no-cache` (HTML) or `public, max-age=300` (assets). All `/api/v1/*` routes, `/healthz`, and JSON `404` responses on unknown or traversal paths remain unchanged.
 
 ### When to use the live queue vs. static splitting
 
-Dynamic batching starts the test runner once per leased batch instead of once per machine. Use static splitting (`bunpo split` / `verify`) when machines are identical and start together, or on fork pull requests that do not receive secrets. Use the live queue when runners differ in speed, start at different times behind CI queues, or can be preempted or killed mid-run.
+Dynamic batching starts the test runner once per leased batch instead of once per machine. Use static splitting (`bunpo split` / `verify`, with `--speeds` if your runners have known fixed speed ratios such as x64 alongside ARM64) when machines start together, or on fork pull requests that do not receive secrets. Use the live queue when runner speeds drift unpredictably, machines start at different times behind CI queues, or runners can be preempted or killed mid-run.
 
 ## 3. Identifiers and limits
 
@@ -66,8 +66,8 @@ Dynamic batching starts the test runner once per leased batch instead of once pe
 | --- | --- |
 | Protocol `version` | `1` |
 | `build` ID | `^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$` and must not contain `..` |
-| `tests` per build | 1 to 20,000 distinct canonical POSIX paths, strictly sorted by UTF-8 bytes (Go server keeps 20,000; Cloudflare Worker `MAX_TESTS` var defaults to 5,000 and goes up to 20,000, which worked on a real Free-plan account; invalid values refuse every request with 500) |
-| Canonical test ID | Non-empty, valid UTF-8, max `4,096` bytes, `/` separator, no `\`, no leading `/`, no empty/`.`/`..` components, no leading Windows drive (`C:`), no NUL/CR/LF |
+| `tests` per build | 1 to 20,000 distinct canonical POSIX test IDs, strictly sorted by UTF-8 bytes, with no `<file>` and `<file>::<selector>` overlap in one build (Go server keeps 20,000; Cloudflare Worker `MAX_TESTS` var defaults to 5,000 and goes up to 20,000, which worked on a real Free-plan account; invalid values refuse every request with 500) |
+| Canonical test ID | Either `<file>` or `<file>::<selector>` (split on the first `::`). Non-empty, valid UTF-8, max `4,096` UTF-8 bytes total, no NUL/CR/LF. `<file>` uses `/` separators, no `\`, no leading `/`, no empty/`.`/`..` components, no leading Windows drive (`C:`). `<selector>`, when present, must be non-empty and is preserved verbatim (may contain `/`, `\`, spaces, or `..`) |
 | `predictions_ms` | Length equal to `len(tests)`; each element is `null` or `0..2,592,000,000` |
 | `machines` (`--total`) | `1` to `256` |
 | `runner_id` | `^[A-Za-z0-9._-]{1,64}$` (Bunpō client generates 32 lowercase hex chars per process via `crypto/rand`) |
@@ -123,7 +123,7 @@ Apply(state, event)            -> error                // pure, never reads a cl
 - Active-lease deadline recovery after a restart or eviction depends on the server lifecycle:
   - **Standalone Go server (`bunpo-server --data DIR`) restart:** replays all persisted events through `Apply` (never evaluating time during replay) and resets every active lease's in-memory deadline to `max(lease.deadline_ms, now + lease_ttl_ms)`. Restarts are rare process restarts, so adding up to one TTL once cannot keep a dead runner's lease alive indefinitely.
   - **Cloudflare Worker (`BuildDO`) hibernation wake:** Cloudflare hibernates idle Durable Objects after roughly 10 seconds, so resetting active leases to `now + lease_ttl_ms` on every wake would keep a dead runner's lease alive until `build_timeout_ms` whenever another runner polls more than 10 seconds apart. Instead, `BuildDO` tracks each active lease's ungraced `base` deadline (`grant` or `max(base, now + lease_ttl_ms)` on heartbeat/active-request replay) separately from its persisted deadline. When a heartbeat or active-lease replay pushes `base[L]` past `persisted[L] + floor(lease_ttl_ms / 2)`, `BuildDO` persists a single `meta` row holding `base` for all active leases before replying (never persisting a graced deadline). On wake, after replaying `event_log` through `Apply`, `BuildDO` sets each active lease's in-memory deadline to `persisted_or_granted[L] + floor(lease_ttl_ms / 2)`. That guarantees a lease never expires earlier than promised while ensuring a dead runner's lease expires at most `floor(lease_ttl_ms / 2)` past its last real deadline regardless of how many times the DO hibernates and wakes.
-- Persistence order under the build lock: `Decide`, persist returned `events`, `Apply` each event to in-memory state, persist active-lease deadlines if required (Worker `meta` row) and apply any in-memory deadline extension (for `heartbeat` or active `request_id` replay), reply. If persistence fails, return `503 storage_error` and leave in-memory state unchanged (aborting the Durable Object on SQLite failure so memory cannot diverge).
+- Persistence order under the build lock: `Decide`, persist returned `events`, `Apply` each event to in-memory state, persist active-lease deadlines if required (Worker `meta` row) and apply any in-memory deadline extension (for `heartbeat` or active `request_id` replay), reply. If persistence fails cleanly before altering storage (`ErrAppendUnwritten` in `bunpo-server --data`, or a rolled-back SQLite `transactionSync` in `BuildDO`, which also aborts the Durable Object so memory cannot diverge), return `503 storage_error` and leave in-memory state unchanged. If a `bunpo-server --data` append fails with uncertain write state (after writing bytes or failing `fsync`), or `Apply` fails after append, mark the build broken and return `500 internal_error` for this and all subsequent requests on that build.
 
 ### 5.2 Test states and attempt IDs
 
@@ -290,7 +290,8 @@ Responses:
 - `409 Conflict` (`init_conflict`): test list or config digest differs from the build's stored digest. Message names the difference (config mismatch or test count / first differing test). Persists a `conflicted` event in any build state (including finished builds, flipping `passed -> unresolved`) unless an identical `(runner_id, got_digest)` conflict is already stored or `conflicts_truncated` is already `true`.
 - `400 Bad Request`: invalid build ID, non-canonical/unsorted/duplicate tests, invalid config or predictions length, unsupported version.
 - `413 Payload Too Large`: body > `4 MiB`.
-- `503 Service Unavailable` (`at_capacity` or `storage_error`).
+- `503 Service Unavailable` (`at_capacity`, or clean `storage_error`).
+- `500 Internal Server Error` (`internal_error`): uncertain storage write on `bunpo-server --data` (marks the build broken).
 
 ### `POST /api/v1/builds/{build}/lease`
 
@@ -318,7 +319,8 @@ Responses (`200 OK`):
     "deadline_ms": 1700000060000,
     "attempts": [
       {"attempt_id": "0.1", "test_index": 0, "generation": 1, "test": "tests/a.py"}
-    ]
+    ],
+    "retry_after_ms": 0
   }
   ```
 - Wait (no pending tests, active leases remain):
@@ -326,6 +328,8 @@ Responses (`200 OK`):
   {
     "version": 1,
     "status": "wait",
+    "lease_id": 0,
+    "deadline_ms": 0,
     "retry_after_ms": 15000
   }
   ```
@@ -334,6 +338,9 @@ Responses (`200 OK`):
   {
     "version": 1,
     "status": "done",
+    "lease_id": 0,
+    "deadline_ms": 0,
+    "retry_after_ms": 0,
     "verdict": "passed"
   }
   ```
@@ -475,8 +482,13 @@ Auth: read or write token.
 
 Query parameters:
 
-- `cursor`: non-negative integer `test_index` to start from (default `0`).
+- `cursor`: `test_index` to start from, `0..20,000` (default `0`).
 - `limit`: `1..1000` (default `200`).
+
+Write `cursor` and `limit` as plain decimal digits, with no sign or leading zero
+(`0` itself is allowed). An empty `cursor=` or `limit=` parameter is treated as
+unset (using the default) by both servers. Any other spelling, or a value out of
+range, returns `400 invalid_request` from both servers.
 - `state`: optional comma-separated filter (`pending`, `leased`, `passed`, `failed`, `skipped`, `unresolved`).
 - `retried`: optional `true` to return only tests with `generation > 1` or non-empty `history` / `history_truncated == true`.
 
@@ -549,7 +561,7 @@ Auth: none. Returns `200 OK` with `{"ok":true}` and no build, version, or enviro
 
 ### 7.1 Outcome mapping per file in a lease
 
-Let `exit` be the test command's exit status. "Signaled" means the process did not exit normally.
+Let `exit` be the test command's exit status. "Signaled" means the process did not exit normally, or exited with a status above `128`: a shell reports a child killed by signal `n` as `128 + n`, and treating those statuses as signaled errs on the side of retrying sibling files rather than trusting a partial run.
 
 | Command exit | File in report | Outcome |
 | --- | --- | --- |
@@ -567,7 +579,7 @@ Additional client rules:
 - Report mentions a file outside the lease: report every file in the lease as `error`, print the same diagnostic as `bunpo record`, and exit `1`.
 - Heartbeat runs at `lease_ttl_ms / 3`. On `SIGINT`/`SIGTERM` or when `heartbeat` returns `held: false`, signal the child process group on Unix (`SIGTERM`, then `SIGKILL` after 5 s; process kill only on Windows). On `SIGINT`/`SIGTERM`, stop heartbeats and report nothing. On lost lease, discard the run and loop to `lease`.
 - On `wait`, sleep `retry_after_ms` plus up to 25% random jitter and ask again.
-- Retry transient HTTP/network/5xx failures with exponential backoff and jitter up to 2 minutes, then exit `1`.
+- Retry transient HTTP/network/5xx failures with exponential backoff and jitter up to 2 minutes, then exit `1`. The same 2-minute retry budget covers heartbeats while a batch runs: if heartbeats keep failing transiently past the budget, stop the child process (`SIGTERM`, then `SIGKILL` after 5 s), send no report for that batch, and exit `1` once the child exits.
 - Exit `0` only when the build verdict is `passed`; `1` when `failed`, `unresolved`, or on runtime error; `2` on bad usage or invalid input.
 
 ### 7.2 `--status` and `report-0.json`
@@ -576,5 +588,5 @@ Additional client rules:
 
 1. Removes any leftover `report-0.json` in `--dir` first. Fails if any other `report-<N>.json` (`N >= 1`) exists in `--dir`.
 2. Fetches `GET /api/v1/builds/{build}`, prints the verdict, counts, failed/unresolved tests, and any `init` conflicts to stderr.
-3. If the build is finished with zero unresolved tests and zero `init` conflicts (`verdict` is `passed` or `failed` with `unresolved == 0 && len(conflicts) == 0`), paginates `GET /api/v1/builds/{build}/tests` (`limit=1000`) and writes `report-0.json` (`index: 0`, `machines: 1`): timed `passed` files keep their `duration_ms`; `failed`, `skipped`, and untimed `passed` files are written as `{timed: false, ms: 0}` so `bunpo merge` keeps them seen without distorting timings.
+3. If the build is finished with zero unresolved tests and zero `init` conflicts (`verdict` is `passed` or `failed` with `unresolved == 0 && len(conflicts) == 0`), paginates `GET /api/v1/builds/{build}/tests` (`limit=1000`), then fetches `GET /api/v1/builds/{build}` once more to confirm the build is still eligible (verdict unchanged, zero unresolved tests, zero conflicts, same test total). Only if that final check passes does it write `report-0.json` (`index: 0`, `machines: 1`): timed `passed` files keep their `duration_ms`; `failed`, `skipped`, and untimed `passed` files are written as `{timed: false, ms: 0}` so `bunpo merge` keeps them seen without distorting timings. If a late conflict appears on a `passed` build mid-paging, it re-fetches `GET /api/v1/builds/{build}` right away and writes no report.
 4. Exits `0` if `verdict == passed`, `1` otherwise, `2` on usage or input error.

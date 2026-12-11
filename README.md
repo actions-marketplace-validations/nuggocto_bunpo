@@ -26,6 +26,15 @@ workflow:
 - [Vitest](docs/guides/vitest.md)
 - [RSpec](docs/guides/rspec.md)
 - [Playwright](docs/guides/playwright.md)
+- [bun test](docs/guides/bun.md)
+- [Minitest](docs/guides/minitest.md)
+- [Cypress](docs/guides/cypress.md)
+- [PHPUnit](docs/guides/phpunit.md)
+- [Java and Kotlin](docs/guides/java.md)
+- [C#](docs/guides/csharp.md)
+- [Flutter and Dart](docs/guides/dart.md)
+- [Go](docs/guides/go.md)
+- [Swift and iOS](docs/guides/swift.md)
 
 In GitHub Actions, one step installs Bunpō:
 
@@ -33,16 +42,22 @@ In GitHub Actions, one step installs Bunpō:
 - uses: nuggocto/bunpo@v0
 ```
 
-Elsewhere, download the binary for your platform from the
-[releases](https://github.com/nuggocto/bunpo/releases) and check it against
-`SHA256SUMS`. Releases start at `v0.0.3` and cover Linux, macOS and Windows on
-x86-64 and ARM64.
+On Linux and macOS, install with one line:
 
-The CLI has no GitHub Actions dependency and works on GitLab CI, Woodpecker CI,
-Forgejo/Gitea Actions, Buildkite, or any CI that runs a static binary: pass
-0-based `--index` and `--total` to `bunpo split`, pass `.bunpo/` files to a
-final job for `bunpo verify` and `bunpo merge`, and cache `.bunpo/timings.json`
-on your default branch.
+```sh
+curl -fsSL https://bunpo.org/install.sh | sh
+```
+
+See [bunpo.org/install](https://bunpo.org/install) for Windows, pinned versions,
+and manual download from [releases](https://github.com/nuggocto/bunpo/releases)
+with `SHA256SUMS`. Releases start at `v0.0.3` and cover Linux, macOS and Windows
+on x86-64 and ARM64.
+
+The CLI has no GitHub Actions dependency. It detects parallel shard variables
+automatically on GitLab CI, Buildkite, and CircleCI, and reads run IDs
+automatically on GitHub Actions, GitLab CI, Buildkite, CircleCI, Forgejo and
+Gitea Actions, Woodpecker CI, and Jenkins. See [docs/ci/](docs/ci/) for tested
+workflow guides on each CI platform.
 
 ## How it works
 
@@ -55,7 +70,9 @@ on your default branch.
 4. A final job runs **`bunpo verify`**, which checks that every machine split
    the same input and that each file was assigned exactly once, and
    **`bunpo merge`**, which folds the timings into the file your CI caches for
-   next time.
+   next time and writes a Markdown summary to `$GITHUB_STEP_SUMMARY` on GitHub
+   Actions. Run **`bunpo summary`** locally to inspect the slowest files in
+   `.bunpo/timings.json`.
 
 `verify` checks what each machine was asked to run. Your workflow still checks
 that each runner succeeded; the guides do both.
@@ -77,10 +94,11 @@ and a standalone Go binary (`bunpo-server`, in memory or persisted with
 `--data`).
 
 If your CI machines are identical and start together (or on fork pull requests
-without repository secrets), stick with `bunpo split` and `bunpo verify`.
-Dynamic batching starts the test runner once per batch instead of once per
-machine. Use `--queue` when runners differ in speed (such as x64 alongside
-ARM64), start minutes apart behind CI queues, or can be killed mid-run.
+without repository secrets), stick with `bunpo split` and `bunpo verify` (add
+`--speeds` for mixed runners with known fixed speed ratios such as x64 alongside
+ARM64). Dynamic batching starts the test runner once per batch instead of once
+per machine. Use `--queue` when runner speeds drift unpredictably, machines
+start minutes apart behind CI queues, or spot runners can be killed mid-run.
 
 See [docs/cli.md](docs/cli.md), [docs/self-hosting.md](docs/self-hosting.md),
 and [docs/queue-protocol.md](docs/queue-protocol.md) for setup and limits.
@@ -92,12 +110,13 @@ and [docs/queue-protocol.md](docs/queue-protocol.md) for setup and limits.
 - [docs/self-hosting.md](docs/self-hosting.md): deploying the Cloudflare Worker or `bunpo-server` behind TLS.
 - [docs/queue-protocol.md](docs/queue-protocol.md): live-queue HTTP protocol and state-machine specification.
 - [docs/guides/](docs/guides/): setup for each test runner (static and live queue).
+- [docs/ci/](docs/ci/): tested workflow guides for GitLab CI, Buildkite, CircleCI, Forgejo and Gitea Actions, Woodpecker CI, and Jenkins.
 - [docs/book.md](docs/book.md): how the code works, every command, file and
   rule.
 - [docs/benchmark.md](docs/benchmark.md): synthetic benchmark results and 50,000-test CLI timing.
 - [docs/trials/](docs/trials/): local and GitHub Actions trials on real suites.
 - [CHANGELOG.md](CHANGELOG.md): release history.
-- [PROJECT.md](PROJECT.md): the specification and the roadmap.
+- [SECURITY.md](SECURITY.md): how to report a vulnerability privately.
 
 ## Development
 
@@ -112,6 +131,13 @@ go test -race ./...
 go tool govulncheck ./...
 go build -o bin/bunpo ./cmd/bunpo
 go build -o bin/bunpo-server ./cmd/bunpo-server
+```
+
+The Cloudflare Worker in `worker/` has its own checks:
+
+```sh
+(cd worker && npm ci --ignore-scripts && npm run typecheck && npm run test:core && npm run test:do)
+./worker/scripts/test-blackbox.sh
 ```
 
 Licensed under Apache-2.0.

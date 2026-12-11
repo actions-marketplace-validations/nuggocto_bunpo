@@ -1,8 +1,8 @@
 # The Bunpō book
 
-This book describes the code as it is today. [PROJECT.md](../PROJECT.md) holds
-the plan and the specification. Update the book whenever a change alters
-behavior, architecture, setup or operation.
+This book describes Bunpō's design, rules, and implementation as they stand
+today. Update it whenever a change alters behavior, architecture, setup or
+operation.
 
 ## Status
 
@@ -10,10 +10,12 @@ Both static mode (`split`, `plan`, `record`, `merge`, `verify`) and the
 self-hosted live queue (`--queue`, `--status`, `bunpo-server`, the Cloudflare
 Worker in `worker/`, and the shared dashboard) are implemented. A tag builds
 release binaries for `bunpo` and `bunpo-server`, `action.yml` installs `bunpo`
-in GitHub Actions, and [guides](guides/) cover pytest, Jest, Vitest, RSpec and
-Playwright. Bunpō's own CI splits its tests through all of it, and an external
+in GitHub Actions, [runner guides](guides/) cover fourteen test runners, and
+[CI guides](ci/) cover six CI platforms beyond GitHub Actions. Bunpō's own CI splits its tests through all of it, and an external
 GitHub Actions trial ran from the Playwright guide alone
-([docs/trials/2026-11-22-souhib-github-actions-trial.md](trials/2026-11-22-souhib-github-actions-trial.md)).
+([docs/trials/2026-11-22-souhib-github-actions-trial.md](trials/2026-11-22-souhib-github-actions-trial.md)),
+and the Xcode iOS build-once workflow was verified on GitHub Actions `macos-latest`
+([docs/trials/2026-12-08-ios-xcode-github-actions-trial.md](trials/2026-12-08-ios-xcode-github-actions-trial.md)).
 The website is live at [bunpo.org](https://bunpo.org).
 
 ## How it fits in CI
@@ -119,10 +121,11 @@ go run ./guidecheck -bunpo bin/bunpo
 ```
 
 `guidecheck` runs the shell steps of every guide against the real runners,
-with `bash -eo pipefail` as a GitHub `shell: bash` step does, in four
-scenarios: two machines, decoy files (a path that contains an assigned path,
-and a name with glob characters), a failed discovery command, and empty
-shards. It checks each machine's exit status, that `record` reported exactly
+with `bash -eo pipefail` as a GitHub `shell: bash` step does, in both static
+and live-queue modes: two machines, decoy files (a path that contains an
+assigned path, and a name with glob characters), a failed discovery command,
+empty shards, and — for pytest, RSpec, and Playwright — splitting a dominant
+file into mixed `file` and `file::selector` entries. It checks each machine's exit status, that `record` reported exactly
 the assigned files (with none missing or added), and that `verify` and `merge`
 pass or fail as they should. It
 also refuses a guide whose workflow does not set `shell: bash`. Run it after
@@ -208,6 +211,12 @@ Pushing a tag such as `v0.0.3` runs `.github/workflows/release.yml`:
    `v0.x.y` that installs everywhere. A prerelease such as `v0.0.3-rc.1` stays
    a prerelease and leaves `v0` where it is.
 
+The workflow does not touch the website. After a stable release, update
+`src/data/releases.ts` in the `bunpo-site` repository with the new version and
+the six `bunpo` hashes from its `SHA256SUMS`, because
+`bunpo.org/install.sh` and `bunpo.org/install.ps1` pin them. The site's tests
+fail if any of the six is missing.
+
 ## The GitHub Action
 
 `action.yml` only installs `bunpo`; workflows then call it in `run` steps,
@@ -218,9 +227,10 @@ explains the choice. `scripts/install.sh`:
 - picks `bunpo-<os>-<arch>` for the runner, and fails with an annotation on
   an unsupported one;
 - installs the release the action's ref names: `@v0.0.3` or `@v0.0.3-rc.1`
-  installs exactly that release, and a major tag such as `@v0` the newest
+  installs exactly that release, and a major tag such as `@v0` the highest
   stable `v0.x.y` from the releases API (paginating up to 10 pages of 100
-  releases), so a v1 never arrives under `@v0`.
+  releases and comparing version numbers, not listing order), so a v1 never
+  arrives under `@v0` and a later backport never replaces a newer release.
   Any other ref, such as a branch or commit SHA, installs the latest release
   unless the `version` input pins a release tag;
 - validates `version` and `releases/latest` redirects against a release-tag
@@ -240,6 +250,7 @@ scripts/                 release build, Action installer, server smoke test, dog
 worker/                  Cloudflare Worker + SQLite Durable Objects queue server
 cmd/bunpo/               the CLI: flags, files, messages, exit codes, --queue wrapper
 cmd/bunpo-server/        standalone live-queue HTTP server (in memory or --data DIR) + dashboard
+internal/ci/             pure CI provider and BUNPO_INDEX/BUNPO_TOTAL detection
 internal/dashboard/      embedded shared static live-queue dashboard (also served by worker/)
 internal/split/          canonical identifiers, dealing, plan, digest
 internal/timing/         timing file, median, merging, pruning
@@ -254,15 +265,15 @@ internal/sim/            deterministic single-goroutine live-queue simulator and
 
 Only `cmd/bunpo`, `cmd/bunpo-server`, `internal/queueapi` (HTTP), and
 `internal/queuerunner`'s thin driver (`driver.go`, `proc_unix.go`) touch I/O or
-the operating system. The core packages (`split`, `timing`, `junit`, `manifest`,
-`jsonfile`, `queue`) and `queuerunner`'s `Machine`/`StatusMachine` are plain
-deterministic computations on bytes and values, so every platform gets the same
-answer and the simulator drives the real code directly.
+the operating system. The core packages (`ci`, `split`, `timing`, `junit`,
+`manifest`, `jsonfile`, `queue`) and `queuerunner`'s `Machine`/`StatusMachine`
+are plain deterministic computations on bytes and values, so every platform gets
+the same answer and the simulator drives the real code directly.
 
 Imports flow one way:
 
 ```text
-cmd/bunpo        ──▶ junit, manifest, queue, queueapi, queuerunner, split, timing
+cmd/bunpo        ──▶ ci, junit, manifest, queue, queueapi, queuerunner, split, timing
 cmd/bunpo-server ──▶ dashboard, queue, queueapi
 dashboard        ──▶ queue
 queuerunner      ──▶ junit, manifest, queue, queueapi, timing
@@ -311,24 +322,30 @@ failed write leaves the previous file intact. Every member of every format,
 nested entries included, is required: a missing `index` would otherwise read
 as machine 0, and a missing `ms` in a run report would record 0 ms.
 
-- **`split --index N --total M`** reads the test list from standard input,
+- **`split --index N --total M [--speeds S,...]`** reads the test list from standard input,
   one path per line, LF or CRLF. On Windows it reads `\` as a separator. It
-  splits with `timings.json` when there is one and prints machine N's share.
-  Before anything else it deletes machine N's `manifest-N.json` and
-  `report-N.json` from any earlier attempt, and it writes the new manifest
-  only once the whole list is written. A failure anywhere therefore leaves no
-  manifest for `verify` to accept. An empty test list is an error: a
+  splits with `timings.json` when there is one (scaling target loads by
+  `--speeds` or `BUNPO_SPEEDS` when given) and prints machine N's share.
+  As soon as it knows N, before checking any other flag, it deletes machine
+  N's `manifest-N.json` and `report-N.json` from any earlier attempt, and it
+  writes the new manifest only once the whole list is written. A failure
+  anywhere therefore leaves no manifest for `verify` to accept. An empty test list is an error: a
   discovery command that found nothing would otherwise pass with no tests
   run. A carriage return counts only as part of CRLF; a lone one stays in the
   identifier, which then fails the identifier rules.
-  The summary gives the range and average of predicted loads and the longest
-  file, and warns about a dominant file and empty shards.
-- **`plan --total M`** removes any leftover `plan.json`, splits once for every
-  machine, and writes the new `plan.json`. **`split --index N --plan`** then
-  takes machine N's share from the plan instead of standard input. Every
-  manifest carries the plan's digest, so `verify` works the same either way.
-- **`record --index N REPORT...`** removes any leftover `report-N.json` first,
-  reads machine N's test reports (see below), and writes the new `report-N.json`.
+  The summary gives the predicted load range and average (or predicted finish
+  range across speeds when `--speeds` is set) plus the longest file, and warns
+  about a dominant file and empty shards.
+- **`plan --total M [--speeds S,...]`** removes any leftover `plan.json` before checking its
+  flags, splits once for every machine (applying `--speeds` or `BUNPO_SPEEDS` when given), and writes the new `plan.json`.
+  **`split --index N --plan`** then takes machine N's share from the plan
+  instead of standard input (passing `--speeds` explicitly with `--plan` exits 2; an inherited `BUNPO_SPEEDS` from a shared workflow `env:` is ignored). Every manifest carries the plan's digest, so
+  `verify` works the same either way.
+- **`record --index N REPORT...`** removes any leftover `report-N.json` as
+  soon as it knows N, before any other check. It then reads machine N's test
+  reports (see below), scales timed files by the machine's `speed` from
+  `manifest-N.json` back to speed-1 baseline units (rounding half-up once per
+  file), and writes the new `report-N.json`.
   It needs this machine's manifest and validates `--path-prefix` upfront. With
   no reports it writes an empty run report, but only when the share was empty.
 - **`merge`** reads every `report-*.json` in a fresh directory holding only the
@@ -352,7 +369,8 @@ as machine 0, and a missing `ms` in a run report would record 0 ms.
   build finishes. It exits 0 only on `passed`, 1 otherwise, and 2 on bad usage.
   Use `--allow-insecure-http` for plain `http://` on private networks outside
   loopback.
-- **`--queue URL --build ID --status [--dir DIR]`** reads
+- **`--queue URL --build ID --status [--dir DIR]`** deletes any leftover
+  `report-0.json` before checking its flags, then reads
   `BUNPO_QUEUE_READ_TOKEN` (falling back to `BUNPO_QUEUE_TOKEN`). It prints the
   verdict, counts, failed and unresolved tests, and any `init` conflicts. When
   the build finished with zero unresolved tests and zero conflicts, it writes
@@ -386,7 +404,11 @@ as machine 0, and a missing `ms` in a run report would record 0 ms.
   `wrangler secret`). Idle Durable Objects hibernate after ~10 s. To keep dead
   runners from staying alive across repeated wakes, `BuildDO` persists active
   leases' ungraced deadlines into one `meta` row when a heartbeat crosses half
-  a TTL and wakes them with `floor(lease_ttl_ms / 2)` grace. If a `BuildIndex`
+  a TTL and wakes them with `floor(lease_ttl_ms / 2)` grace. While a build is
+  running, `BuildDO` also syncs changed `failed` and `unresolved` counts to
+  `BuildIndex` at most once every 5 s per build; verdict changes, init
+  conflicts, and final terminal states always sync immediately without
+  throttling. If a `BuildIndex`
   update fails, `BuildDO` retries by alarm with exponential backoff (60 s up to
   1 h, capped at 8 retries, never past `build_deadline` or the 7-day deletion
   alarm) so idle builds converge without a client request. `MAX_TESTS`
@@ -398,7 +420,9 @@ as machine 0, and a missing `ms` in a run report would record 0 ms.
   all requests; passing a longer `--lease-ttl` reduces them.
 - **Live-queue dashboard (`internal/dashboard/static/`)** is a plain HTML, CSS,
   and ES-module UI (no framework, build step, or external requests) served
-  identically by `bunpo-server` (`//go:embed`) and `worker/` (Cloudflare
+  identically by `bunpo-server` (`//go:embed`, at `/`, `/index.html`,
+  `/builds/<build>`, and `/dashboard/*` with the same headers) and `worker/`
+  (Cloudflare
   Workers Static Assets with `run_worker_first: ["/api/*", "/healthz"]` so
   static assets cost 0 Worker requests and 0 DO wakes). It renders recent
   builds, build verdicts and conflicts, a keyboard-accessible per-machine SVG
@@ -406,15 +430,23 @@ as machine 0, and a missing `ms` in a run report would record 0 ms.
   tests, not the whole build), slowest files, and paged (`/tests?limit=200`)
   failed, unresolved, and retried attempts. Refresh reloads the same number of
   loaded pages from cursor 0 along each list's `next_cursor` chain (stopping
-  early when `next_cursor` is null), keeping loaded pages while avoiding stale
-  states or missed filter matches. It accepts only `BUNPO_QUEUE_READ_TOKEN`
-  stored in `sessionStorage`, sets a strict CSP (`default-src 'none'`), and
-  polls a running build at most every 10 s while the tab is visible (360
-  requests/hour idle; `360 * (1 + timeline pages + test pages)` requests/hour
-  while state changes, or up to 1,080/hour with one page each; 0 once finished
-  or hidden). See
+  early when `next_cursor` is null), tracks the last status timestamp for which
+  both lists succeeded, and keeps retrying with backoff until details catch up
+  even if the build already reached a terminal verdict. A first load that
+  fails with a network error, `429` or `5xx` retries with the same backoff
+  (stopping after 5 failures in a row) instead of waiting for a manual Refresh. It accepts only
+  `BUNPO_QUEUE_READ_TOKEN` stored in `sessionStorage` (reporting an error if
+  storage is blocked), sets a strict CSP (`default-src 'none'`), and polls a
+  running build at most every 10 s while the tab is visible (360 requests/hour
+  idle; `360 * (1 + timeline pages + test pages)` requests/hour while state
+  changes, or up to 1,080/hour with one page each; 0 once finished and caught
+  up, or hidden). See
   [docs/cli.md](cli.md) for every command and flag and
   [docs/self-hosting.md](self-hosting.md) for deployment.
+- **`summary`** reads `timings.json` and writes the slowest timed files
+  (median, min–max range, sample count) to standard output as aligned plain
+  text (`--format text`, default) or Markdown (`--format markdown`), capped by
+  `--top` (`1..100`, default `10`).
 - **`version`** (or **`-version`**, **`--version`**) prints the module version
   from the build information.
 
@@ -423,13 +455,133 @@ per machine. Use static splitting for identical machines starting together (or
 fork pull requests without secrets) and the live queue for unequal, delayed, or
 preemptible runners.
 
+### Detecting CI environment variables and run IDs
+
+`internal/ci` reads `BUNPO_INDEX`, `BUNPO_TOTAL`, `BUNPO_RUN_ID`, and CI
+provider variables through an injected `getenv` function with no dependency on
+`internal/split` or `internal/queue` (callers pass `MaxMachines`). It recognizes
+GitLab CI (`GITLAB_CI=true`), Buildkite (`BUILDKITE=true`), and CircleCI
+(`CIRCLECI=true`) for shard indexes and totals, plus Forgejo Actions
+(`FORGEJO_ACTIONS=true`), Gitea Actions (`GITEA_ACTIONS=true` when
+`FORGEJO_ACTIONS != true`), GitHub Actions (`GITHUB_ACTIONS=true` when neither
+Forgejo nor Gitea is set), Woodpecker CI (`CI=woodpecker`), and Jenkins
+(`JENKINS_URL` non-empty). All eight providers supply a run ID automatically;
+Forgejo and Gitea exclude GitHub because their runners export `GITHUB_*`
+compatibility variables alongside their own marker, and Forgejo falls back from
+`FORGEJO_RUN_ID` to `GITHUB_RUN_ID`.
+
+Each command resolves flags using `flag.FlagSet.Visit` so an explicit flag
+(including invalid values such as `--total 0`, `--index -1`, or `--run-id ""`)
+never falls back to an environment variable. Precedence per value is explicit
+flag > `BUNPO_*` > CI provider. Numeric values are validated as strict plain
+decimals; run IDs must be 1 to 256 bytes of valid UTF-8 with no Unicode control
+characters and not only whitespace (internal spaces are allowed for Jenkins
+`BUILD_TAG`). Empty environment variables count as unset, and when no run ID is
+found (typical local use) the run ID stays `""` without deduplication. Any
+value from the environment is folded into stderr info lines so stdout stays a
+clean file list; long run IDs past 48 runes are middle-elided (`head…tail`) in
+info and success lines so trailing build numbers remain visible, while mismatch
+errors always print full quoted run IDs (and `(no run ID)` for `""`).
+
+Command-specific tradeoffs keep detection predictable:
+
+- **`plan` ignores CI provider totals, but resolves run IDs.** Upfront
+  `bunpo plan` runs once outside the parallel jobs, so any provider total
+  describes the wrong job; `plan` takes `--total` or `BUNPO_TOTAL` only. By
+  contrast, every provider's run ID is workflow- or pipeline-scoped, so `plan`
+  stamps `run_id` into `plan.json` and `split --plan` rejects a stale plan from
+  another run with exit 1.
+- **GitLab CI without `parallel:` is treated as not detected for shards.**
+  GitLab always sets `CI_NODE_TOTAL=1` even on non-parallel jobs and only sets
+  `CI_NODE_INDEX` (1-based) when `parallel:` is configured. Requiring
+  `CI_NODE_INDEX` avoids turning a forgotten `parallel:` into a silent
+  single-machine run and lets Bunpō print a GitLab-specific hint; raw
+  `CI_NODE_INDEX` is validated in `1..CI_NODE_TOTAL` before subtracting 1.
+- **`--queue` lets an explicit `--total` win over a differing provider total.**
+  Mixed fleets (such as separate x64 and ARM64 parallel jobs sharing one build)
+  pass a combined `--total` larger than either job's local parallelism. Rather
+  than failing like `split` does, worker mode accepts the combined total and
+  drops the provider's local machine index (printing one info line on stderr)
+  so two sub-fleets do not collide on display indices. `--run-id` is valid only
+  with `--status`, which stamps the resolved run ID into `report-0.json` and
+  never falls back to `--build` (so re-running a workflow with
+  `--build "$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"` still deduplicates by
+  `GITHUB_RUN_ID`, and local dev loops reusing `--build dev` against an
+  in-memory server are not silently skipped).
+- **`record` reads `run_id` from the manifest, not the environment.** `record`
+  copies `manifest-<index>.json`'s `run_id` straight into `report-<index>.json`
+  so an explicit `--run-id` on `split` never has to be repeated. It still
+  cross-checks a detected total only when the index itself came from the
+  environment.
+- **Why provider run IDs exclude attempt numbers.** On GitHub Actions,
+  `GITHUB_RUN_ID` stays the same across "Re-run failed jobs" while
+  `GITHUB_RUN_ATTEMPT` increments. Excluding the attempt lets re-run shards
+  verify and merge alongside passing shards from attempt 1, and lets "Re-run
+  all jobs" or a re-run final job deduplicate against the already-merged run.
+- **Why `verify` and `merge` do not read CI environment variables.** Both
+  commands legitimately run outside the originating workflow—for example in a
+  GitHub `workflow_run` job downloading artifacts, a downstream pipeline, or a
+  local developer inspecting CI files. Comparing files against each other
+  handles those workflows without extra flags, leaving two narrow reused-directory
+  windows: a complete stale set from an earlier unmerged run when *every* shard
+  failed before `split`, and single-machine runs where `split`/`--status` did
+  not run. If a single CI workflow runs two sequential `merge` steps into the
+  *same* `timings.json`, pass distinct `--run-id` values (such as
+  `"$GITHUB_RUN_ID-e2e"`) so the second merge is not skipped as already merged.
+- **Why already-merged runs exit 0 and recover mid-cleanup crashes.** `merge`
+  decodes all present `report-*.json` files, checks that they share one run ID,
+  and checks `timings.json`'s `merged_runs` *before* checking for missing
+  machines. If an earlier merge crashed after atomically writing `timings.json`
+  and deleting `report-0.json`, retrying sees the remaining reports all belong
+  to the already-merged run, deletes them by their actual file indexes, leaves
+  `timings.json` untouched, and exits 0. Re-running a final CI job behaves the
+  same way—staying green without double-counting timings.
+
+### Summaries and `$GITHUB_STEP_SUMMARY`
+
+`cmd/bunpo/summary.go` shares one slowest-file builder (`buildTimingSummary`,
+sorted by median descending then path ascending) between `bunpo summary`
+(`text` and `markdown` formats on stdout) and `bunpo merge`.
+
+- **No extra schema in `timings.json` for flaky tests.** Under Bunpō's
+  recommended workflows, static mode saves `timings.json` only when every test
+  job passes, so failure outcomes would rarely persist there. Flaky reporting
+  therefore comes from the live queue's per-build `AttemptRecord` history
+  collected during `StatusMachine` pagination: a test is flaky only if at least
+  one `failed` or `error` attempt was followed by a `passed` attempt in the
+  same build. An `expired` lease followed by a pass reflects runner loss or a
+  timeout, not necessarily a flaky test, so it is excluded.
+- **Output sink, not CI input.** `merge` and `--queue --status` append Markdown
+  to `GITHUB_STEP_SUMMARY` when it is non-empty, using plain `os.OpenFile` with
+  `O_WRONLY|O_APPEND|O_CREATE` (the runner owns that path). Like `NO_COLOR` and
+  `GITHUB_ACTIONS`, `GITHUB_STEP_SUMMARY` is strictly an output sink—it never
+  changes `timings.json` or command exit codes, and any write failure or
+  rendered summary over 64 KiB warns on stderr without failing the command or
+  truncating mid-table. Worker mode and `verify` never write a step summary.
+- **Compact stderr for non-GitHub CI.** `merge` prints one plain `slowest:`
+  line (top 3 files) and `--queue --status` prints one `flaky (passed on
+  retry):` line (up to 5 files plus `and N more`) when any exist, keeping raw
+  Markdown tables out of terminal logs.
+- **Merge lists only files the run saw.** A renamed or deleted file keeps its
+  samples in `timings.json` until it goes unseen for 30 merges. The merge
+  summaries skip it from the first run that leaves it out, so the slowest
+  list describes the suite that just ran. `bunpo summary` still shows the
+  whole file.
+- **GFM table escaping.** File paths inside Markdown table cells escape `|` as
+  `\|` (GFM splits columns before parsing inline code spans) and use a backtick
+  fence longer than any contiguous backtick run in the path, with single-space
+  padding when the path begins or ends with a backtick.
+
 ## Reading test reports
 
 `record` reads JUnit XML (`--format junit`, the default) or the two-column
-format (`--format lines`): a path, whitespace, then whole milliseconds or `-`
-for a failed file. The path is everything before the last run of whitespace, so
-paths with spaces work. A `-` line marks the file seen with a failure, keeping
-its earlier timings without recording a new one.
+format (`--format lines`): a path, whitespace, then whole milliseconds, `-`
+for a failed file or case, or `skip` for a skipped file or case. The path is
+everything before the last run of whitespace, so paths and selectors with
+internal spaces work (selectors ending in spaces or tabs cannot round-trip
+through `lines`). A `-` line marks the entry seen with a failure and a `skip`
+line marks it seen as skipped; both keep earlier timings without recording a
+new one, and `--queue` reports `skip` as `skipped`.
 
 Runners keep a test case's file in different places, so `--file-from` says
 where to look. Bunpō never guesses a file from a class name on its own.
@@ -442,14 +594,28 @@ where to look. Bunpō never guesses a file from a class name on its own.
 | Vitest | inline reporter writing full file cost (environment, imports, setup, and tests) | `include` read from `BUNPO_TESTS_FILE` | `--format lines` |
 | RSpec | `rspec_junit_formatter`, which writes the file by default | file arguments | none |
 | Playwright | junit reporter; paths relative to `testDir` | each path as a case-sensitive anchored, escaped expression, `/^\/abs\/path$/` | `--file-from classname --path-prefix <testDir>` |
+| bun test | `--reporter=junit --reporter-outfile=junit.xml` (writes repo-relative `file`) | `./`-prefixed file arguments (`./path`) | none |
+| Minitest | `minitest-reporters` `JUnitReporter.new("junit", true, single_file: true)` (writes repo-relative `file` from `source_location`) | `ruby` `require File.expand_path(f)` for each path | none |
+| Cypress | `after:spec` / `after:run` hooks in `cypress.config.js` writing `bunpo-times.txt` | escaped `specPattern` read from `BUNPO_TESTS_FILE` | `--format lines` |
+| PHPUnit | `--log-junit junit.xml` with working-directory prefix stripped via temp file | file arguments (PHPUnit 10.4+) | none |
+| Java and Kotlin | Surefire `TEST-*.xml` merged into `junit.xml` with `$Nested` folded to the outer class | `-Dsurefire.includesFile` with anchored `%regex[^pkg/Class\.class$]` (Gradle: `--tests`) | `--file-from classname` |
+| C# | `JunitXml.TestLogger` (`LogFilePath=.../{assembly}.junit.xml`) merged into `junit.xml` | `--filter "(FullyQualifiedName~Ns.Class.&FullyQualifiedName!~.Ns.Class.)"` joined with `\|` | `--file-from classname` |
+| Flutter and Dart | `package:test` JSON reporter (`--file-reporter=json:...` / `flutter test --machine`) converted by `tool/bunpo_times.dart` (excludes passing `loadSuite` times so one-time compiler startup in the first concurrent wave does not skew per-file weights; still fails the file on load error) | file arguments | `--format lines` |
+| Go | `go test -count=1 -json` piped to `tool/bunpo_times.go` (package-level `Elapsed`; `-count=1` avoids ~0 ms cached results) | full import paths (`{{.ImportPath}}`) | `--format lines` |
+| Swift and iOS | `swift test --parallel --xunit-output xunit.xml` merged with `xunit-swift-testing.xml` (folding nested `Target.Outer.Inner` to `Target.Outer`); Xcode apps extract `.xcresult` via `xcresulttool` | anchored `--filter "^(Target\.Suite\|...)/"` (`xcodebuild -only-testing:Target/Class` for apps) | `--file-from classname` (`--format lines` for Xcode) |
 
 Vitest's guide uses an inline reporter and `--format lines` instead of JUnit
 because Vitest's JUnit report counts only test bodies and leaves out
 environment startup, module imports, and setup files, which are often most of
-the wall time.
+the wall time. For Go, by contrast, parallel compilation is shared across the
+dependency graph and cached in `GOCACHE`, so package-level `Elapsed` is the
+right weight: on Bunpō's 14 test packages, cold `-race` wall time is 27.3 s
+versus 12.4 s warm, while `Elapsed` keeps the same 1 s–17 s per-package order.
 
-Jest, Vitest and Playwright read plain file arguments as patterns, so
-`tests/a.test.js` also runs `other/tests/a.test.js`. Jest's `--runTestsByPath`
+Jest, Vitest, Playwright, and `bun test` treat bare relative file arguments as
+patterns or substring filters, so `tests/a.test.js` also runs
+`other/tests/a.test.js`. Prefixing `./` makes `bun test` match the exact file
+(even with glob characters like `[ab]`). Jest's `--runTestsByPath`
 is no way out: it expands glob characters, so `tests/[ab].test.js` runs
 `tests/a.test.js`. Vitest's `include` takes globs too, so the guide escapes each path and reads
 the list from `BUNPO_TESTS_FILE` rather than packing every path into one
@@ -461,13 +627,24 @@ described under Development setup, proves it against decoy files.
 enclosing suite's. `classname` and `suite` read those instead.
 Every path goes through the same canonical rules as the inventory, so
 `./spec/a_spec.rb` becomes `spec/a_spec.rb` and an absolute path is rejected.
-`--path-prefix` goes in front only after that check, so `/a` cannot become
-`tests/a`. `record` opens each report through an `os.Root` of its directory,
+`--path-prefix` goes in front only after that check (and must not contain
+`::`), so `/a` cannot become `tests/a`. When a run splits one or more
+dominant files into `file::selector` entries, passing `--case-from name`
+(with `--format junit`, on `record` or `--queue`) keys `<testcase>` elements
+whose file is split in the manifest/inventory as `file::name` while keeping
+unsplit files aggregated by `file`, rejecting empty `<testcase name>`
+attributes on split files and `::` inside raw file paths. Runners whose case
+selectors include class names or source locations (such as pytest classes,
+RSpec `[1:1]` IDs, or Playwright `line:column` locations) use `--format lines`
+helpers instead ([Decision 4](decisions/0004-sub-file-splitting.md)). `record` opens each report through an `os.Root` of its directory,
 so a symlinked report cannot point the read elsewhere.
 
 A report must be one JUnit document: exactly one root element and no text
-outside it. An empty file, plain text or two concatenated reports fail, so a
-runner that crashed before writing cannot pass for an empty suite.
+outside it. An empty file, plain text, two concatenated reports, or a
+`<testcase>` nested inside an open `<testcase>` all fail, so a runner that
+crashed before writing cannot pass for an empty suite and an inner case (and
+its failure) cannot be dropped silently. Both JUnit XML and two-column `lines`
+readers strip one leading UTF-8 BOM (`EF BB BF`) before decoding.
 
 For each file, `record` adds up the case times as exact fractions of a second,
 without floats, and rounds the total to milliseconds once. Rounding each case
@@ -477,7 +654,14 @@ nanoseconds would turn 0.4999996 ms into 1 ms.
 A case with a `<failure>` or `<error>` child marks the file failed, and a
 failed file records no time. Skipped cases (direct `<skipped>` children of
 `<testcase>`) are counted on `junit.File.Skipped` and do not fail a file. A
-time can use an exponent, because JavaScript writes very small numbers as
+file whose every case was skipped records no time either, but stays seen. A
+run that skips a whole file, for a missing service or a platform marker, would
+otherwise add a sample near 0 ms and pull down its median for the runs where
+it does run. The cost is that a file skipped on every run is predicted at
+the median of the known times, like a file with no time yet, instead of 0 ms. `--queue --status` already wrote such
+files untimed, so both modes now agree.
+
+A time can use an exponent, because JavaScript writes very small numbers as
 `1e-7`, and a missing time counts as 0, because Playwright omits it on skipped
 cases.
 
@@ -512,17 +696,29 @@ For each raw identifier, in order:
 
 1. Reject it if it is empty, is not valid UTF-8, or contains a NUL, a
    carriage return or a newline.
-2. With `POSIX`, reject any backslash. A backslash is a legal character in a
-   POSIX file name, and reading it as a separator could merge two different
-   files. With `Windows`, turn every `\` into `/`.
-3. Reject a path that starts with `/`.
-4. Split on `/`, drop empty and `.` components, and reject `..`.
-5. Reject a first component that is a drive such as `C:`, in both styles, so
+2. If it contains `::`, split on the first `::` into `<file>` and
+   `<selector>`. Reject an empty `<selector>`. Canonicalize `<file>` with
+   steps 3–6 below and keep `<selector>` verbatim (so `/`, `\`, spaces, and
+   `..` inside parametrized test names survive unchanged on POSIX and
+   Windows).
+3. With `POSIX`, reject any backslash in `<file>`. A backslash is a legal
+   character in a POSIX file name, and reading it as a separator could merge
+   two different files. With `Windows`, turn every `\` in `<file>` into `/`.
+4. Reject a `<file>` that starts with `/`.
+5. Split `<file>` on `/`, drop empty and `.` components, and reject `..`.
+6. Reject a first component that is a drive such as `C:`, in both styles, so
    Linux and Windows machines in one fleet agree on every list. This check
-   comes after step 4 because `./C:/a.py` only shows its drive once the `.`
+   comes after step 5 because `./C:/a.py` only shows its drive once the `.`
    is gone.
-6. If an earlier spelling produced the same identifier, fail and name both.
+7. If an earlier spelling produced the same identifier, fail and name both.
    Skip an exact repeat of the same spelling.
+8. Reject mixing a whole file `<file>` and a sub-file case
+   `<file>::<selector>` in the same inventory (enforced across `split`,
+   `plan`, `manifest`, `merge`, `bunpo-server`, and the Cloudflare Worker so
+   the same file can never run twice). `timings.json` still allows historical
+   `<file>` and new `<file>::<selector>` entries to coexist so repositories
+   can switch a dominant file to sub-file splitting without dropping cached
+   timings.
 
 `NewInventory` then sorts the identifiers by bytes, which gives the same order
 on every platform and in every locale. More than 200,000 distinct identifiers
@@ -533,24 +729,38 @@ stay two identifiers.
 
 ## The split
 
-`split.Split(inv, durations, machines)` returns a `Plan`:
+`split.Split(inv, durations, machines)` calls `split.SplitWeighted(inv, durations, machines, nil)` and returns a `Plan`:
 
 ```text
-split(inventory, durations, machines)
+split(inventory, durations, machines, speeds)
+  canonicalize each speed as an exact positive decimal (default: "1")
+  derive GCD-reduced integer weights for exact ratio comparisons
   for each test
     effective = its recorded duration, zero included
                 or FillMS when it has none
   sort tests by effective duration, longest first
     equal durations keep byte order of path
   for each test in that order
-    target = the machine with the least load
-             on equal load, the one with fewer tests
-             then the lower index
+    target = the machine minimizing (load + effective) / speed
+             on a tie, smallest (count + 1) / speed
+             on a tie, fewest tests, then lower index
     give the test to target
   list each machine's tests in byte order
   digest = SHA-256 of the version, the machine count,
+           optional canonical speeds when any speed differs from 1,
            and every path with its effective duration
 ```
+
+Speed factors (`--speeds` or `BUNPO_SPEEDS`, parsed by `split.ParseSpeeds`) are
+comma-separated positive decimals relative to a speed-1 reference machine (up
+to 6 decimal places, `<= 1,000,000`, optional spaces around commas). All ratio
+comparisons use exact 128-bit unsigned multiplication (`math/bits.Mul64`) in a
+single unified loop, so no floating-point arithmetic takes part in the split
+and uniform speed-1 splits reduce algebraically to least load, then fewest
+tests, then lower index. Because `record` multiplies observed durations by each
+machine's speed from `manifest-<index>.json` back to speed-1 baseline units,
+timings recorded on a faster machine are never divided by speed twice on
+subsequent runs.
 
 `FillMS` is the median of the known durations of tests in the inventory.
 `Split` ignores durations for tests outside it. With no known durations at
@@ -560,21 +770,24 @@ The test count also protects suites with very fast files. Without it, every
 file recorded at 0 ms would land on machine 0, because that machine's load
 never rises above the others.
 
-PROJECT.md's worked example has files of 9, 7, 6, 5, 4 and 3 minutes on two
-machines. The split gives 9 + 5 + 3 to one and 7 + 6 + 4 to the other, 17
-minutes each.
+The worked example has files of 9, 7, 6, 5, 4 and 3 minutes on two machines.
+The split gives 9 + 5 + 3 to one and 7 + 6 + 4 to the other, 17 minutes each.
 
-Schedulers call this method longest processing time first. Its largest load
-is at most four thirds of the best possible split of the same durations.
+Schedulers call this method longest processing time first. On identical
+machines its largest load is at most four thirds of the best possible split of
+the same durations; on machines with different speeds its weighted makespan is
+at most five thirds of the optimum (Friesen 1987; Kovács 2010 tightened the
+bound to about 1.58).
 
 | Field or method | Meaning |
 | --- | --- |
 | `Tests`, `Durations` | The canonical list and each test's effective duration, by index |
-| `Shards`, `Loads` | Each machine's tests and predicted total |
+| `Shards`, `Loads`, `Speeds` | Each machine's tests, baseline duration total, and canonical speed factor |
 | `Unknown`, `FillMS` | How many tests had no recorded duration, and the value they got |
 | `Digest` | See below |
 | `TotalMS()`, `LargestMS()` | Sum of all loads; the longest single test |
-| `Dominant()` | One test is longer than the average load, so no split can balance |
+| `DefaultSpeeds()` | Whether every machine has the default speed factor of `1` |
+| `Dominant()` | One test exceeds the fastest machine's proportional share (`largest / max(speeds) > total / sum(speeds)`) |
 | `EmptyShards()` | Machines with no tests |
 
 ### The digest
@@ -584,10 +797,15 @@ The digest is SHA-256 over these bytes:
 ```text
 bunpo split <AlgorithmVersion>\n
 machines <machine count>\n
+speeds <s0>,<s1>,...\n          only when any speed differs from 1
 <path>\x00<effective ms>\n        one line per test, in byte order
 ```
 
-Equal digests mean equal splits. Two timing files that differ but give the
+Because every test line contains a NUL byte and the `speeds` line does not, the
+encoding stays unambiguous while keeping default speed-1 splits byte-for-byte
+identical to unweighted digests. Including the canonical decimal speeds (for
+example `1.6,1`) ensures machines agree on both the split and the speed-1
+recording baseline. Equal digests mean equal splits. Two timing files that differ but give the
 same effective durations produce the same digest, and that is right, because
 the split is the same. `AlgorithmVersion` is 1. Raise it with any change that
 could alter a split, so machines on different versions disagree loudly
@@ -595,24 +813,35 @@ instead of silently.
 
 ## The timing file
 
-`timing.Encode` writes versioned JSON and `timing.Decode` reads it:
+`timing.Encode` writes version 2 JSON and `timing.Decode` reads version 1 or
+version 2:
 
 ```json
-{"version":1,"run":2,"tests":{"a.py":{"samples":[5,7],"last_seen":2},"b.py":{"samples":[],"last_seen":1}}}
+{"version":2,"run":2,"merged_runs":["101","102"],"tests":{"a.py":{"samples":[5,7],"last_seen":2},"b.py":{"samples":[],"last_seen":1}}}
 ```
 
 - `run` counts merges.
+- `merged_runs` holds up to 30 recent non-empty run IDs, oldest first, written
+  in the same atomic rename as the timings so an interrupted merge is safe to
+  retry. Version 1 caches (which forbid `merged_runs`) decode cleanly as having
+  no merged runs and upgrade to version 2 on the next `merge`. Because `v0.1.x`
+  binaries read only version 1, any branch still pinned to `v0.1.x` that
+  restores a cache written by `v0.2.0` or later fails with `timing file version 2`;
+  upgrade every branch sharing the cache or bump the cache key prefix.
 - `samples` holds up to five recent durations in milliseconds, oldest first.
   It stays empty for a test that has been seen but has never fully passed.
 - `last_seen` is the `run` of the last merge that saw the test.
 
 `Encode` writes map keys in sorted order, so one file always gives the same
 bytes. `Decode` parses valid files in one pass and checks the version first on
-error, so a file from a newer release fails with its version number. It then
-rejects:
+error, so a file from a newer release fails with its version number
+(`this build reads version 1 or 2`). It then rejects:
 
-- unknown members, missing members, null values (including `null` entries in
-  `samples`), duplicate keys and invalid UTF-8
+- unknown members, missing members (`merged_runs` is forbidden in v1 and
+  required in v2), null values (including `null` entries in `samples` or
+  `merged_runs`), duplicate keys and invalid UTF-8
+- invalid, duplicate, or more than 30 `merged_runs` entries, or more
+  `merged_runs` than `run`
 - non-canonical test identifiers
 - more than five samples, or a sample outside 0 to 30 days
 - a negative `run`, or a `last_seen` outside 0 to `run`
@@ -632,8 +861,8 @@ hand.
 
 ### Merging
 
-`timing.Merge(base, reports)` folds one CI run into the timing file. Each
-`Report` holds one machine's observations, keyed by identifier. An
+`timing.Merge(base, runID, reports)` folds one CI run into the timing file.
+Each `Report` holds one machine's observations, keyed by identifier. An
 `Observation` says whether every case in the file passed (`Timed`) and how
 long it took (`MS`).
 
@@ -658,6 +887,9 @@ from 0 to the machine count must have a run report.
 `Merge` refuses to run when:
 
 - the base file is invalid
+- `runID` is non-empty and invalid (`ErrInvalidReport`) or already present in
+  `base.MergedRuns` (`ErrAlreadyMerged`, which the `merge` command turns into
+  an idempotent exit-0 skip after removing the remaining reports)
 - there are no reports, because merging nothing would age every test without
   seeing any
 - a test identifier is not canonical
@@ -666,7 +898,8 @@ from 0 to the machine count must have a run report.
   order.
 - a timed duration falls outside 0 to 30 days
 
-Otherwise it adds one to `run`, marks every reported test as seen, appends
+Otherwise it adds one to `run`, appends a non-empty `runID` to `merged_runs`
+(dropping the oldest entry past 30), marks every reported test as seen, appends
 the timed samples and drops tests left behind. It never modifies `base`, and
 the order of the reports does not change the result.
 
@@ -675,16 +908,19 @@ the order of the reports does not change the result.
 `manifest.Verify` takes every manifest and the canonical input list and
 returns every problem it finds, in a fixed order:
 
-1. A machine index is out of range.
-2. Machines disagree on the machine count.
-3. A machine has no manifest or more than one.
-4. Digests differ. When one digest is shared by more machines than any other,
+1. Run IDs differ across machines (grouped by full quoted run ID, naming the
+   machines outside the majority group when one exists, and `(no run ID)` for
+   `""`).
+2. A machine index is out of range.
+3. Machines disagree on the machine count.
+4. A machine has no manifest or more than one.
+5. Digests differ. When one digest is shared by more machines than any other,
    the message names the machines outside that group: "machine 5 split a
    different input or used different timings than the other machines". That
    is the stale-cache case.
-5. A test is assigned to more than one machine.
-6. A test in the input is assigned to no machine.
-7. A test is assigned but not in the input.
+6. A test is assigned to more than one machine.
+7. A test in the input is assigned to no machine.
+8. A test is assigned but not in the input.
 
 Each list names at most ten tests and counts the rest. No problems means the
 assignment is verified.
@@ -722,9 +958,12 @@ deciding from applying:
   as events.
 - Every server runs the same strict order under the build lock: `Decide`,
   persist events (`fsync` in `bunpo-server --data` or `transactionSync` in
-  `BuildDO`), `Apply`, reply. A persistence failure returns `503 storage_error`
-  without mutating memory (`BuildDO` calls `ctx.abort()` so isolate memory
-  cannot diverge from SQLite).
+  `BuildDO`), `Apply`, reply. A clean persistence failure returns
+  `503 storage_error` without mutating memory (`BuildDO` calls `ctx.abort()` so
+  isolate memory cannot diverge from SQLite). On `bunpo-server --data`, an
+  append that fails with uncertain write state (or an `Apply` failure after
+  append) marks the build broken and returns `500 internal_error` for that and
+  every later request on the build.
 
 ### Init digest, batching, and retries
 
@@ -756,23 +995,37 @@ deciding from applying:
 
 - Each process generates a random 32-hex `runner_id` and writes its batch list
   to `.bunpo/queue-<runner-id>.txt` (`BUNPO_TESTS_FILE`), so two runners
-  sharing `--index` and `--dir` never overwrite each other.
+  sharing `--index` and `--dir` never overwrite each other. The file is
+  removed when the runner exits.
 - Queue tokens (`BUNPO_QUEUE_TOKEN`, `BUNPO_QUEUE_READ_TOKEN`) are stripped
   from the child environment. Old `--report` files are deleted before each
   batch.
-- Heartbeats fire every `lease_ttl / 3`. On `SIGINT`/`SIGTERM` or a lost lease
+- Heartbeats fire every `lease_ttl / 3`, and each heartbeat request has a
+  per-request context timeout of one heartbeat interval so a stalled connection
+  is abandoned and retried rather than waiting out the 30 s HTTP client timeout
+  (which other requests keep). On `SIGINT`/`SIGTERM` or a lost lease
   (`held: false`), Unix runners signal the child process group (`SIGTERM`, then
-  `SIGKILL` after 5 s).
+  `SIGKILL` after 5 s). The same 2-minute transient retry budget used for
+  foreground requests covers heartbeats while a batch runs: if heartbeats keep
+  failing transiently past the budget, the runner stops the child the same way,
+  sends no report for that batch, and exits 1 once the child exits. Each
+  granted lease is checked against the runner's own test list before running
+  the command, and `wait` `retry_after_ms` values are capped at 60 s before
+  adding jitter.
 - On exit 0, files with passing cases report `passed` (timed), all-skipped
   files report `skipped`, and missing files report `error`. On a normal
   non-zero exit with a JUnit report that includes a failed sibling in the same
   lease, clean files with zero skipped cases report `passed` (untimed) while
-  everything else reports `error`. Any unassigned file in the report marks the
-  whole batch `error` and exits 1.
-- `--status` prints the verdict, counts, problem tests, and conflicts, and
-  writes `report-0.json` (`machines: 1`) when the build finished with zero
-  unresolved tests and zero conflicts so `bunpo merge` can update
-  `timings.json`.
+  everything else reports `error`. Exit statuses above 128 count as signaled
+  on every platform: a shell reports a child killed by signal `n` as
+  `128 + n`, a Windows crash or Ctrl-C exits with a large NTSTATUS code, and
+  retrying sibling files is the safe direction. Any unassigned file in the
+  report marks the whole batch `error` and exits 1.
+- `--status` prints the verdict, counts, problem tests, and conflicts. When the
+  build finished with zero unresolved tests and zero conflicts, it paginates
+  `/tests`, re-checks `/status` once after the last page to confirm the verdict,
+  counts, and zero-conflict state still hold, and only then writes
+  `report-0.json` (`machines: 1`) so `bunpo merge` can update `timings.json`.
 
 ## Limits
 
@@ -817,8 +1070,12 @@ missing timings. It checks that every input test lands on exactly one machine,
 that recorded durations reach the plan unchanged, that loads add up, and that
 shuffling the input changes nothing.
 
-An exhaustive search finds the best split for 500 small random cases. The
-test fails if the split's largest load ever exceeds four thirds of it.
+An exhaustive search finds the best split for 500 small random cases on
+identical machines (asserting `3 * LPT <= 4 * optimum`) and another 500 small
+random cases with heterogeneous speeds (asserting `3 * LPT <= 5 * optimum`). A
+closed-loop CLI test runs eight consecutive `plan`, `split --plan`, simulated
+mixed-speed execution, `record`, `verify`, and `merge` rounds on a `2,1` fleet
+to verify that record-time speed scaling prevents drift.
 
 Two tests pin exact bytes: the timing file's JSON and the digest input. If
 either fails, the format changed, and the change needs a new version number.
@@ -876,7 +1133,7 @@ Run larger sweeps with `BUNPO_SIM_COUNT=5000 go test -count=1 -run '^TestSim$' .
 [docs/queue-protocol.md](queue-protocol.md) specify the design and wire
 protocol.
 
-Golden tests read the real pytest, Jest, Vitest, Playwright and RSpec reports.
+Golden tests read the real pytest, Jest, Vitest, Playwright, RSpec, `bun test`, Minitest, Cypress, PHPUnit, Java/Maven, C#/xUnit, Dart, Go, and Swift reports (JUnit XML via `TestGolden`, two-column `bunpo-times.txt` via `TestGoldenLines`).
 They check the reviewed totals exactly, and also facts that survive
 regeneration: four files, the failing one marked failed, the slow one at
 least 150 ms. The command tests run `record` on the same reports and check

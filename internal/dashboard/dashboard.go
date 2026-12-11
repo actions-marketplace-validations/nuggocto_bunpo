@@ -40,9 +40,9 @@ var indexSpec = assetSpec{
 	cache:       CacheHTML,
 }
 
-// Wrap returns an http.Handler that serves the embedded dashboard at / ,
-// /builds/<valid-build-id>, and /dashboard/<asset>, forwarding /api/v1/*,
-// /healthz, and all unknown paths to api unchanged.
+// Wrap returns an http.Handler that serves the embedded dashboard at /,
+// /index.html, /builds/<valid-build-id>, and /dashboard/<asset>, forwarding
+// /api/v1/*, /healthz, and all unknown paths to api unchanged.
 func Wrap(api http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		path := r.URL.Path
@@ -84,6 +84,7 @@ func Wrap(api http.Handler) http.Handler {
 		w.Header().Set("Cache-Control", spec.cache)
 		w.Header().Set("Content-Type", spec.contentType)
 		w.WriteHeader(http.StatusOK)
+
 		if r.Method == http.MethodGet {
 			_, _ = w.Write(data)
 		}
@@ -91,16 +92,19 @@ func Wrap(api http.Handler) http.Handler {
 }
 
 func matchRoute(path string) (assetSpec, bool) {
-	if path == "/" {
+	if path == "/" || path == "/index.html" {
 		return indexSpec, true
 	}
+
 	if spec, ok := assets[path]; ok {
 		return spec, true
 	}
+
 	if buildID, ok := strings.CutPrefix(path, "/builds/"); ok {
 		if !strings.Contains(buildID, "/") && queue.ValidBuildID(buildID) {
 			return indexSpec, true
 		}
 	}
+
 	return assetSpec{}, false
 }

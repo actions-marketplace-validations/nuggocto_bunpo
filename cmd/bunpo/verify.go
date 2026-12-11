@@ -9,7 +9,7 @@ import (
 	"github.com/nuggocto/bunpo/internal/manifest"
 )
 
-func cmdVerify(args []string, stdin io.Reader, _ io.Writer, con *console) error {
+func cmdVerify(args []string, stdin io.Reader, _ io.Writer, con *console, _ func(string) string) error {
 	fs := newFlags("verify", "verify [--dir DIR] < tests.txt", con)
 	dir := fs.String("dir", defaultDir, "directory holding every machine's manifest")
 
@@ -41,8 +41,13 @@ func cmdVerify(args []string, stdin io.Reader, _ io.Writer, con *console) error 
 		return checkFailed("assignment check failed:\n  - %s", strings.Join(problems, "\n  - "))
 	}
 
-	con.success("assignment verified", "%d tests across %d machines, each assigned exactly once, all split from the same input and timings (digest %s…)",
-		inv.Len(), len(manifests), manifests[0].Digest[:12])
+	if manifests[0].RunID != "" {
+		con.success("assignment verified", "%d tests across %d machines, each assigned exactly once, all split from the same input and timings (run %s, digest %s…)",
+			inv.Len(), len(manifests), formatRunIDInfo(manifests[0].RunID), manifests[0].Digest[:12])
+	} else {
+		con.success("assignment verified", "%d tests across %d machines, each assigned exactly once, all split from the same input and timings (digest %s…)",
+			inv.Len(), len(manifests), manifests[0].Digest[:12])
+	}
 	con.info("this checks what each machine was asked to run, not what ran; check each runner's result and report separately")
 	return nil
 }

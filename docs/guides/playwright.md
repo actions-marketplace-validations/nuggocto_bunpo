@@ -147,7 +147,7 @@ jobs:
 
 Change `machine: [0, 1, 2, 3]` to use more or fewer machines. The actions are
 shown by tag; if you pin `nuggocto/bunpo` to a commit SHA, also pass
-`with: version: v0.1.1` (matching that commit's tag) so the installed binary is
+`with: version: v0.3.1` (matching that commit's tag) so the installed binary is
 pinned too.
 
 ## Common setups
@@ -204,11 +204,16 @@ pinned too.
   attempt. Either way, Bunpō takes the median of the last five runs so an
   occasional retry does not reshuffle the split, though a flaky spec that
   retries during a run will still make its machine finish later than predicted.
-- **Heterogeneous self-hosted runners.** Bunpō balances recorded file durations
-  assuming similar machines. If one self-hosted runner is faster than another
-  (for example x64 alongside ARM64) or starts late behind another job in the
-  queue, measured wall time will diverge even when predicted loads match. Track
-  the slowest shard's wall time separately from runner queue delay.
+- **Heterogeneous self-hosted runners.** By default Bunpō assumes similar
+  machines. If one self-hosted runner is consistently faster than another (for
+  example x64 alongside ARM64), pass `--speeds 1.6,1` (or set `BUNPO_SPEEDS`)
+  to `bunpo plan` or `bunpo split`; `record` scales each machine's timings back
+  to speed-1 units automatically so later runs stay balanced. Pick one machine
+  class as speed `1` and keep that baseline across runs, and avoid sharing the
+  same `timings.json` cache with unscaled runs on faster machines or with
+  `--queue --status` (which records raw wall times). If runners also start
+  minutes apart behind CI queues or drift unpredictably, use live-queue mode
+  below. Track the slowest shard's wall time separately from runner queue delay.
 - **Remove any existing sharding.** Drop Playwright's `--shard` flag before
   enabling Bunpō so the suite is not filtered twice.
 - **Busy queues, re-runs, and concurrent pushes (`bunpo plan`).** If another
@@ -223,7 +228,7 @@ pinned too.
 
 ## Live queue
 
-Requires **Bunpō 0.1.0 or later**. If your machines have uneven speeds, start
+Requires **Bunpō 0.1.0 or later**. If your machines drift unpredictably in speed, start
 at different times, or can be preempted, run Bunpō in live-queue mode against
 `bunpo-server` or the Cloudflare Worker instead of static splitting. Prefer
 static splitting when machines are equal and start together, in repositories
@@ -358,6 +363,213 @@ jobs:
         with:
           path: .bunpo/timings.json
           key: bunpo-timings-${{ github.run_id }}-${{ github.run_attempt }}
+```
+
+## Splitting a dominant file
+
+Requires **Bunpō 0.2.2 or later**. When Bunpō warns that one spec file takes longer than `total / machines`,
+you can split that file into individual test locations (`file::line:column`)
+while keeping every other spec file whole. Bunpō rejects mixing a whole file
+and a case from the same file in one run, so discovery drops the dominant
+file from the file list and appends its test locations instead. Both static
+splitting and `--queue` accept the mixed list. Because Playwright selectors
+use `line:column`, editing lines above a test shifts its ID until the
+five-sample median refills.
+
+The helper below turns mixed IDs into anchored Playwright patterns
+(`/^\/abs\/path$/:line:column`), lists split cases from
+`--list --reporter=json`, and writes `bunpo-times.txt` from `--reporter=json`.
+
+Save this helper as `bunpo_playwright.mjs`:
+
+```mjs
+import fs from "node:fs";
+import path from "node:path";
+
+const [cmd, ...args] = process.argv.slice(2);
+const root = fs.realpathSync(process.cwd());
+
+function escRegex(s) {
+  return s.replace(/[\\.*+?^${}()|[\]/]/g, "\\$&");
+}
+
+function toPattern(id) {
+  const i = id.indexOf("::");
+  const file = i >= 0 ? id.slice(0, i) : id;
+  const loc = i >= 0 ? id.slice(i + 2) : "";
+  const abs = path.join(root, file).replace(/\\/g, "/");
+  return `/^${escRegex(abs)}$/` + (loc ? `:${loc}` : "");
+}
+
+function walkSuites(suites, out) {
+  for (const s of suites ?? []) {
+    for (const spec of s.specs ?? []) out.push(spec);
+    walkSuites(s.suites, out);
+  }
+}
+
+if (cmd === "patterns") {
+  const lines = args.length > 0
+    ? args
+    : fs.readFileSync(0, "utf8").split(/\r?\n/).filter(Boolean);
+  for (const id of lines) console.log(toPattern(id));
+} else if (cmd === "list") {
+  const report = JSON.parse(fs.readFileSync(args[0], "utf8"));
+  const testDir = fs.realpathSync(report.config.rootDir);
+  const specs = [];
+  walkSuites(report.suites, specs);
+  const ids = new Set();
+  for (const spec of specs) {
+    const file = path.relative(root, path.join(testDir, spec.file)).replace(/\\/g, "/");
+    ids.add(`${file}::${spec.line}:${spec.column}`);
+  }
+  for (const id of [...ids].sort()) console.log(id);
+} else if (cmd === "times") {
+  const [assignedPath, jsonPath, outPath] = args;
+  const splitFiles = new Set();
+  for (const line of fs.readFileSync(assignedPath, "utf8").split(/\r?\n/)) {
+    const i = line.indexOf("::");
+    if (i >= 0) splitFiles.add(line.slice(0, i));
+  }
+  const report = JSON.parse(fs.readFileSync(jsonPath, "utf8"));
+  const testDir = fs.realpathSync(report.config.rootDir);
+  const specs = [];
+  walkSuites(report.suites, specs);
+  const agg = new Map();
+  for (const spec of specs) {
+    const file = path.relative(root, path.join(testDir, spec.file)).replace(/\\/g, "/");
+    const key = splitFiles.has(file) ? `${file}::${spec.line}:${spec.column}` : file;
+    const cur = agg.get(key) ?? { dur: 0, failed: false, passed: false };
+    for (const t of spec.tests ?? []) {
+      for (const r of t.results ?? []) cur.dur += Math.max(0, Number(r.duration) || 0);
+      if (t.status === "expected" || t.status === "flaky") {
+        cur.passed = true;
+      } else if (t.status !== "skipped") {
+        cur.failed = true;
+      }
+    }
+    agg.set(key, cur);
+  }
+  const lines = [...agg.keys()].sort().map((key) => {
+    const cur = agg.get(key);
+    if (cur.failed) return `${key} -`;
+    if (!cur.passed) return `${key} skip`;
+    return `${key} ${Math.round(cur.dur)}`;
+  });
+  const tmp = `${outPath}.tmp`;
+  fs.writeFileSync(tmp, lines.length ? lines.join("\n") + "\n" : "");
+  fs.renameSync(tmp, outPath);
+} else {
+  console.error(`unknown subcommand: ${cmd}`);
+  process.exit(1);
+}
+```
+
+Edit `split_files` in the discovery helper below to name your slow spec files.
+
+Save this helper as `list-tests.sh`:
+
+```bash
+#!/usr/bin/env bash
+set -euo pipefail
+
+split_files=("tests/slow.spec.js")
+
+all_files=$(find tests \( -name '*.spec.[jt]s' -o -name '*.spec.[jt]sx' -o -name '*.spec.[cm][jt]s' -o -name '*.spec.[cm][jt]sx' -o -name '*.test.[jt]s' -o -name '*.test.[jt]sx' -o -name '*.test.[cm][jt]s' -o -name '*.test.[cm][jt]sx' \))
+while IFS= read -r f; do
+  [ -z "$f" ] && continue
+  f="${f#./}"
+  skip=0
+  for s in "${split_files[@]}"; do
+    if [ "$f" = "$s" ]; then
+      skip=1
+      break
+    fi
+  done
+  if [ "$skip" -eq 0 ]; then
+    printf '%s\n' "$f"
+  fi
+done <<< "$all_files"
+
+patterns=()
+while IFS= read -r pattern; do
+  [ -n "$pattern" ] && patterns+=("$pattern")
+done < <(node bunpo_playwright.mjs patterns "${split_files[@]}")
+
+tmp_json=$(mktemp)
+trap 'rm -f "$tmp_json"' EXIT
+PLAYWRIGHT_JSON_OUTPUT_NAME="$tmp_json" \
+  npx playwright test --list --reporter=json "${patterns[@]}" >/dev/null
+node bunpo_playwright.mjs list "$tmp_json"
+```
+
+Replace the `Run this machine's tests` script with:
+
+```bash
+bash list-tests.sh | bunpo split --index "$INDEX" --total "$TOTAL" > mine.txt
+patterns=()
+while IFS= read -r pattern; do
+  [ -n "$pattern" ] && patterns+=("$pattern")
+done < <(node bunpo_playwright.mjs patterns < mine.txt)
+
+# Given no files, Playwright would run the whole suite.
+if [ "${#patterns[@]}" -eq 0 ]; then
+  bunpo record --index "$INDEX"
+  exit 0
+fi
+
+status=0
+rm -f pw.json bunpo-times.txt
+PLAYWRIGHT_JSON_OUTPUT_NAME=pw.json \
+  npx playwright test --reporter=list,json "${patterns[@]}" || status=$?
+if [ -f pw.json ]; then
+  node bunpo_playwright.mjs times mine.txt pw.json bunpo-times.txt
+  bunpo record --format lines --index "$INDEX" bunpo-times.txt
+elif [ "$status" -eq 0 ]; then
+  echo "playwright wrote no pw.json" >&2
+  exit 1
+fi
+exit "$status"
+```
+
+Update `Verify the assignment` to pipe the same list:
+
+```bash
+bash list-tests.sh | bunpo verify
+```
+
+For live-queue mode, replace `run-batch.sh` with:
+
+```bash
+#!/usr/bin/env bash
+set -euo pipefail
+
+patterns=()
+while IFS= read -r pattern; do
+  [ -n "$pattern" ] && patterns+=("$pattern")
+done < <(node bunpo_playwright.mjs patterns < "$BUNPO_TESTS_FILE")
+
+# Given no files, Playwright would run the whole suite.
+if [ "${#patterns[@]}" -eq 0 ]; then
+  exit 0
+fi
+
+status=0
+rm -f pw.json bunpo-times.txt
+PLAYWRIGHT_JSON_OUTPUT_NAME=pw.json \
+  npx playwright test --no-deps --reporter=list,json "${patterns[@]}" || status=$?
+if [ -f pw.json ]; then
+  node bunpo_playwright.mjs times "$BUNPO_TESTS_FILE" pw.json bunpo-times.txt
+fi
+exit "$status"
+```
+
+And update `Run tests from the live queue` to pipe `list-tests.sh` with `--format lines`:
+
+```bash
+bash list-tests.sh |
+  bunpo --queue "$BUNPO_QUEUE_URL" --build "$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" \
+    --index "$INDEX" --total "$TOTAL" --format lines --report bunpo-times.txt -- bash run-batch.sh
 ```
 
 ## If something fails

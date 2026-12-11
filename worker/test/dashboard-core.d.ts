@@ -1,3 +1,6 @@
+// Ambient declarations for the plain-JS dashboard core module imported by
+// worker/test/dashboard-core.test.ts.
+
 declare module "*dashboard/core.js" {
   export const BASE_POLL_MS: number;
   export const MAX_POLL_MS: number;
@@ -52,6 +55,31 @@ declare module "*dashboard/core.js" {
     pathForCursor: (cursor: number) => string,
     pageCount: number,
   ): Promise<GuardedResult<{ tests: T[]; nextCursor: number | null; pagesLoaded: number }>>;
+
+  export interface RefreshBuildResult<S = unknown, T = unknown> {
+    status: S;
+    detailsLoaded: boolean;
+    detailsLastSeenMS: number | null;
+    timeline?: { tests: T[]; nextCursor: number | null; pagesLoaded: number };
+    tests?: { tests: T[]; nextCursor: number | null; pagesLoaded: number };
+  }
+
+  export function refreshBuild<
+    S extends { last_seen_ms: number; verdict: string } = { last_seen_ms: number; verdict: string },
+    T = unknown,
+  >(
+    loader: GuardedLoader<unknown>,
+    gen: number,
+    opts: {
+      buildID: string;
+      detailsLastSeenMS: number | null;
+      manual: boolean;
+      tlPages: number;
+      testsPages: number;
+      testsQuery: (cursor: number) => string;
+      onStatus?: (status: S) => void;
+    },
+  ): Promise<GuardedResult<RefreshBuildResult<S, T>>>;
 
   export interface TimelineBar {
     leaseID: number;
@@ -113,7 +141,8 @@ declare module "*dashboard/core.js" {
     | { type: "visibility"; visible: boolean; nowMS: number }
     | { type: "tick"; nowMS: number }
     | { type: "response_ok"; verdict: string; manual?: boolean; nowMS: number }
-    | { type: "response_error"; httpStatus: number; retryAfterMS?: number; nowMS: number };
+    | { type: "response_error"; httpStatus: number; retryAfterMS?: number; nowMS: number }
+    | { type: "initial_error"; httpStatus: number; retryAfterMS?: number; nowMS: number };
 
   export type PollAction =
     | { type: "schedule"; atMS: number; delayMS: number }

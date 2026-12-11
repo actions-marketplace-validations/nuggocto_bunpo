@@ -4,6 +4,7 @@
 package queuerunner
 
 import (
+	"cmp"
 	"context"
 	crand "crypto/rand"
 	"encoding/hex"
@@ -25,6 +26,7 @@ const (
 	DefaultRetryBaseMS    int64 = 200
 	DefaultRetryMaxWaitMS int64 = 5_000
 	MinHeartbeatTickMS    int64 = 20
+	MaxLeaseWaitMS        int64 = 60_000
 )
 
 // Entropy supplies IDs and retry jitter. Production uses cryptoEntropy;
@@ -58,12 +60,15 @@ func (c RetryConfig) normalized() RetryConfig {
 	if c.BudgetMS <= 0 {
 		c.BudgetMS = DefaultRetryBudgetMS
 	}
+
 	if c.BaseMS <= 0 {
 		c.BaseMS = DefaultRetryBaseMS
 	}
+
 	if c.MaxWaitMS <= 0 {
 		c.MaxWaitMS = DefaultRetryMaxWaitMS
 	}
+
 	return c
 }
 
@@ -85,19 +90,24 @@ func (r *retryState) nextDelay(nowMS int64, cfg RetryConfig, ent Entropy) (int64
 		r.deadlineMS = nowMS + cfg.BudgetMS
 		r.backoffMS = cfg.BaseMS
 	}
+
 	if nowMS >= r.deadlineMS {
 		return 0, false
 	}
+
 	wait := min(r.backoffMS, cfg.MaxWaitMS)
 	if jitterMax := wait / 4; jitterMax > 0 {
 		wait += ent.Int64N(jitterMax + 1)
 	}
+
 	if rem := r.deadlineMS - nowMS; wait > rem {
 		wait = rem
 	}
+
 	if r.backoffMS < cfg.MaxWaitMS {
 		r.backoffMS = min(r.backoffMS*2, cfg.MaxWaitMS)
 	}
+
 	return wait, true
 }
 
@@ -105,7 +115,6 @@ func (r *retryState) nextDelay(nowMS int64, cfg RetryConfig, ent Entropy) (int64
 // the leased batch. The batch has already been reported as error to the server.
 type ExtraFilesError struct {
 	Extra []string
-	Total int
 }
 
 func (e *ExtraFilesError) Error() string {
@@ -113,6 +122,7 @@ func (e *ExtraFilesError) Error() string {
 	if len(e.Extra) > 5 {
 		shown += fmt.Sprintf(", and %d more", len(e.Extra)-5)
 	}
+
 	return fmt.Sprintf("%d file(s) in the reports were not in the leased batch: %s", len(e.Extra), shown)
 }
 
@@ -192,7 +202,7 @@ const (
 	ActSend ActionKind = iota + 1
 	ActSetTimer
 	ActCancelTimer
-	ActStartCommand
+	ActStartCommand // clears prior report files before running the batch command
 	ActStopCommand
 	ActReadReports
 	ActLogInfo
@@ -200,23 +210,31 @@ const (
 	ActDone
 )
 
+// FlakyTest summarizes one test that had a failed or error attempt followed by
+// a passed attempt in the same build. An expired lease followed by a pass is
+// not counted as flaky.
+type FlakyTest struct {
+	Test     string
+	Attempts []queue.AttemptRecord
+}
+
 // Action is one side effect emitted by a sans-I/O machine.
 type Action struct {
-	Kind         ActionKind
-	OpID         uint64
-	Req          Request
-	TimerKind    TimerKind
-	TimerGen     uint64
-	AtMS         int64
-	LeaseID      int64
-	Attempts     []queue.LeasedAttemptView
-	ClearReports bool
-	Message      string
-	Verdict      queue.Verdict
-	Status       *queueapi.StatusResponse
-	Report       *manifest.RunReport
-	HasReport    bool
-	Err          error
+	Kind      ActionKind
+	OpID      uint64
+	Req       Request
+	TimerKind TimerKind
+	TimerGen  uint64
+	AtMS      int64
+	LeaseID   int64
+	Attempts  []queue.LeasedAttemptView
+	Message   string
+	Verdict   queue.Verdict
+	Status    *queueapi.StatusResponse
+	Report    *manifest.RunReport
+	Flaky     []FlakyTest
+	HasReport bool
+	Err       error
 }
 
 // WorkerConfig configures a sans-I/O live-queue worker Machine.
@@ -240,6 +258,7 @@ const (
 	phaseWaiting
 	phaseRunningCmd
 	phaseStoppingLost
+	phaseStoppingError
 	phaseReadingReports
 	phaseReporting
 	phaseStoppingSignal
@@ -252,10 +271,11 @@ const (
 // running across report reads and Report retries, while OpID and TimerGen
 // fencing discards delayed or duplicated responses from prior states.
 type Machine struct {
-	cfg      WorkerConfig
-	retryCfg RetryConfig
-	ent      Entropy
-	runnerID string
+	cfg        WorkerConfig
+	knownTests map[string]struct{}
+	retryCfg   RetryConfig
+	ent        Entropy
+	runnerID   string
 
 	phase workerPhase
 
@@ -266,9 +286,11 @@ type Machine struct {
 	hbTimerGen uint64
 	fgRetry    retryState
 
-	hbIntervalMS int64
-	hbRetryMS    int64
-	buildStartMS int64
+	hbIntervalMS  int64
+	hbRetryMS     int64
+	hbFailActive  bool
+	hbFailStartMS int64
+	buildStartMS  int64
 
 	curReqID    string
 	curLease    queueapi.LeaseResponse
@@ -276,6 +298,7 @@ type Machine struct {
 	cmdSignaled bool
 	curResults  []queue.ReportResult
 	curExtraErr *ExtraFilesError
+	stopErr     error
 }
 
 // NewMachine initializes a sans-I/O worker state machine.
@@ -283,14 +306,22 @@ func NewMachine(cfg WorkerConfig) (*Machine, error) {
 	if cfg.Format != "junit" && cfg.Format != "lines" {
 		return nil, fmt.Errorf("invalid format %q", cfg.Format)
 	}
+
 	ent := cfg.Entropy
 	if ent == nil {
 		ent = cryptoEntropy{}
 	}
+
+	knownTests := make(map[string]struct{}, len(cfg.Tests))
+	for _, test := range cfg.Tests {
+		knownTests[test] = struct{}{}
+	}
+
 	hbInterval := max(cfg.Config.LeaseTTLMS/3, MinHeartbeatTickMS)
 	hbRetry := max(min(hbInterval/2, 1000), 15)
 	return &Machine{
 		cfg:          cfg,
+		knownTests:   knownTests,
 		retryCfg:     cfg.Retry.normalized(),
 		ent:          ent,
 		runnerID:     ent.Hex16(),
@@ -318,6 +349,7 @@ func (m *Machine) Step(nowMS int64, ev Event) []Action {
 		if m.phase != phaseNew {
 			return nil
 		}
+
 		m.buildStartMS = nowMS
 		m.phase = phaseInit
 		return []Action{m.sendInit()}
@@ -329,12 +361,15 @@ func (m *Machine) Step(nowMS int64, ev Event) []Action {
 		if ev.OpID == 0 {
 			return nil
 		}
+
 		if ev.OpID == m.hbOpID {
 			return m.handleHeartbeatResponse(nowMS, ev.Resp)
 		}
+
 		if ev.OpID == m.fgOpID {
 			return m.handleForegroundResponse(nowMS, ev.Resp)
 		}
+
 		// Late or duplicated response from an earlier op: discard.
 		return nil
 
@@ -342,6 +377,7 @@ func (m *Machine) Step(nowMS int64, ev Event) []Action {
 		if ev.LeaseID != m.curLease.LeaseID {
 			return nil
 		}
+
 		switch m.phase {
 		case phaseRunningCmd:
 			m.cmdExitCode = ev.ExitCode
@@ -357,16 +393,23 @@ func (m *Machine) Step(nowMS int64, ev Event) []Action {
 			actions = append(actions, m.startFreshLease()...)
 			return actions
 
+		case phaseStoppingError:
+			m.curLease = queueapi.LeaseResponse{}
+			m.phase = phaseDone
+			return []Action{{Kind: ActDone, Err: m.stopErr}}
+
 		case phaseStoppingSignal:
 			m.phase = phaseDone
 			return []Action{{Kind: ActDone, Err: context.Canceled}}
 		}
+
 		return nil
 
 	case EvReportsRead:
 		if m.phase != phaseReadingReports || ev.LeaseID != m.curLease.LeaseID {
 			return nil
 		}
+
 		var actions []Action
 		if ev.ReadErr != nil {
 			actions = append(actions, Action{
@@ -374,6 +417,7 @@ func (m *Machine) Step(nowMS int64, ev Event) []Action {
 				Message: fmt.Sprintf("lease %d report unreadable (%v); reporting batch as error", m.curLease.LeaseID, ev.ReadErr),
 			})
 		}
+
 		results, extraErr := mapOutcomes(m.curLease.Attempts, m.cmdExitCode, m.cmdSignaled, m.cfg.Format, ev.Files, ev.ReadErr)
 		m.curResults = results
 		m.curExtraErr = extraErr
@@ -394,15 +438,16 @@ func (m *Machine) handleSignal() []Action {
 	case phaseRunningCmd:
 		m.phase = phaseStoppingSignal
 		actions = append(actions, Action{Kind: ActStopCommand, LeaseID: m.curLease.LeaseID})
-	case phaseStoppingLost:
+	case phaseStoppingLost, phaseStoppingError:
 		// Command stop was already requested; wait for it to exit then finish cancelled.
 		m.phase = phaseStoppingSignal
 	case phaseStoppingSignal:
-		// Already stopping.
+		// Already stopping, so there is nothing more to do.
 	default:
 		m.phase = phaseDone
 		actions = append(actions, Action{Kind: ActDone, Err: context.Canceled})
 	}
+
 	return actions
 }
 
@@ -411,15 +456,19 @@ func (m *Machine) handleTimer(nowMS int64, ev Event) []Action {
 		if ev.TimerGen != m.hbTimerGen {
 			return nil
 		}
+
 		if m.phase != phaseRunningCmd && m.phase != phaseReadingReports && m.phase != phaseReporting {
 			return nil
 		}
+
 		return []Action{m.sendHeartbeat()}
 	}
+
 	if ev.TimerKind == TimerForeground {
 		if ev.TimerGen != m.fgTimerGen {
 			return nil
 		}
+
 		switch m.phase {
 		case phaseInit:
 			return []Action{m.sendInit()}
@@ -431,6 +480,7 @@ func (m *Machine) handleTimer(nowMS int64, ev Event) []Action {
 			return []Action{m.sendReport()}
 		}
 	}
+
 	return nil
 }
 
@@ -439,13 +489,30 @@ func (m *Machine) handleHeartbeatResponse(nowMS int64, resp Response) []Action {
 	if m.phase != phaseRunningCmd && m.phase != phaseReadingReports && m.phase != phaseReporting {
 		return nil
 	}
+
 	if resp.Err != nil {
 		if queueapi.IsTransientError(resp.Err) {
+			if !m.hbFailActive {
+				m.hbFailActive = true
+				m.hbFailStartMS = nowMS
+			}
+
+			if nowMS-m.hbFailStartMS >= m.retryCfg.BudgetMS {
+				return m.onHeartbeatBudgetExhausted(resp.Err)
+			}
+
+			delay := m.hbRetryMS
+			if jitter := m.hbRetryMS / 4; jitter > 0 {
+				delay += m.ent.Int64N(jitter + 1)
+			}
+
+			nextAt := min(nowMS+delay, m.hbFailStartMS+m.retryCfg.BudgetMS)
 			return []Action{
 				{Kind: ActLogWarn, Message: fmt.Sprintf("heartbeat for lease %d failed (%v); retrying", m.curLease.LeaseID, resp.Err)},
-				m.setHeartbeatTimer(nowMS + m.hbRetryMS),
+				m.setHeartbeatTimer(nextAt),
 			}
 		}
+
 		// Permanent 4xx (400/401/403/404) or protocol error can never succeed:
 		// treat as lost lease so the child stops and the next lease call reports it.
 		actions := []Action{
@@ -454,10 +521,43 @@ func (m *Machine) handleHeartbeatResponse(nowMS int64, resp Response) []Action {
 		actions = append(actions, m.onLeaseLost()...)
 		return actions
 	}
+
+	m.resetHeartbeatRetry()
 	if resp.Heartbeat == nil || !resp.Heartbeat.Held {
 		return m.onLeaseLost()
 	}
+
 	return []Action{m.setHeartbeatTimer(nowMS + m.hbIntervalMS)}
+}
+
+func (m *Machine) resetHeartbeatRetry() {
+	m.hbFailActive = false
+	m.hbFailStartMS = 0
+}
+
+func (m *Machine) onHeartbeatBudgetExhausted(err error) []Action {
+	hbErr := fmt.Errorf("heartbeat retry budget exhausted: %w", err)
+	actions := []Action{
+		{
+			Kind:    ActLogWarn,
+			Message: fmt.Sprintf("heartbeat for lease %d failed past %dms retry budget (%v); stopping batch", m.curLease.LeaseID, m.retryCfg.BudgetMS, err),
+		},
+	}
+	actions = append(actions, m.cancelForeground()...)
+	actions = append(actions, m.cancelHeartbeat()...)
+
+	if m.phase == phaseRunningCmd {
+		m.phase = phaseStoppingError
+		m.stopErr = hbErr
+		actions = append(actions, Action{Kind: ActStopCommand, LeaseID: m.curLease.LeaseID})
+		return actions
+	}
+
+	m.curLease = queueapi.LeaseResponse{}
+	m.curResults = nil
+	m.phase = phaseDone
+	actions = append(actions, Action{Kind: ActDone, Err: hbErr})
+	return actions
 }
 
 func (m *Machine) onLeaseLost() []Action {
@@ -466,6 +566,7 @@ func (m *Machine) onLeaseLost() []Action {
 		m.phase = phaseStoppingLost
 		actions = append(actions, Action{Kind: ActStopCommand, LeaseID: m.curLease.LeaseID})
 	}
+
 	return actions
 }
 
@@ -476,6 +577,7 @@ func (m *Machine) handleForegroundResponse(nowMS int64, resp Response) []Action 
 		if resp.Err != nil {
 			return m.handleTransientOrFail(nowMS, resp.Err)
 		}
+
 		m.fgRetry.reset()
 		initResp := resp.Init
 		var msg string
@@ -484,6 +586,7 @@ func (m *Machine) handleForegroundResponse(nowMS int64, resp Response) []Action 
 		} else {
 			msg = fmt.Sprintf("joined build %s (%d tests, verdict %s)", m.cfg.BuildID, initResp.TestCount, initResp.Verdict)
 		}
+
 		actions := []Action{{Kind: ActLogInfo, Message: msg}}
 		actions = append(actions, m.startFreshLease()...)
 		return actions
@@ -497,6 +600,7 @@ func (m *Machine) handleForegroundResponse(nowMS int64, resp Response) []Action 
 					actions = append(actions, m.startFreshLease()...)
 					return actions
 				}
+
 				if apiErr.Code == queue.ErrCodeLeaseHeld {
 					// A delayed duplicate lease request can grant an orphan lease on the
 					// server after this runner moved on; wait one heartbeat interval for
@@ -505,6 +609,7 @@ func (m *Machine) handleForegroundResponse(nowMS int64, resp Response) []Action 
 					if m.cfg.Config.BuildTimeoutMS > 0 && nowMS >= m.buildStartMS+m.cfg.Config.BuildTimeoutMS {
 						return m.fail(resp.Err)
 					}
+
 					m.fgRetry.reset()
 					m.phase = phaseWaiting
 					return []Action{
@@ -513,8 +618,10 @@ func (m *Machine) handleForegroundResponse(nowMS int64, resp Response) []Action 
 					}
 				}
 			}
+
 			return m.handleTransientOrFail(nowMS, resp.Err)
 		}
+
 		m.fgRetry.reset()
 		lease := *resp.Lease
 		switch lease.Status {
@@ -531,20 +638,30 @@ func (m *Machine) handleForegroundResponse(nowMS int64, resp Response) []Action 
 			if lease.RetryAfterMS <= 0 {
 				return m.fail(fmt.Errorf("invalid wait retry_after_ms %d", lease.RetryAfterMS))
 			}
-			wait := lease.RetryAfterMS
+
+			wait := min(lease.RetryAfterMS, MaxLeaseWaitMS)
 			if jitterMax := wait / 4; jitterMax > 0 {
 				wait += m.ent.Int64N(jitterMax + 1)
 			}
+
 			m.phase = phaseWaiting
 			return []Action{m.setForegroundTimer(nowMS + wait)}
 
 		case queue.LeaseGranted:
+			for _, a := range lease.Attempts {
+				if _, ok := m.knownTests[a.Test]; !ok {
+					return m.fail(fmt.Errorf("server leased unknown test %q not in this runner's test list", a.Test))
+				}
+			}
+
 			m.curLease = lease
 			m.curResults = nil
 			m.curExtraErr = nil
+			m.stopErr = nil
+			m.resetHeartbeatRetry()
 			m.phase = phaseRunningCmd
 			return []Action{
-				{Kind: ActStartCommand, LeaseID: lease.LeaseID, Attempts: lease.Attempts, ClearReports: true},
+				{Kind: ActStartCommand, LeaseID: lease.LeaseID, Attempts: lease.Attempts},
 				m.setHeartbeatTimer(nowMS + m.hbIntervalMS),
 			}
 
@@ -556,6 +673,7 @@ func (m *Machine) handleForegroundResponse(nowMS int64, resp Response) []Action 
 		if resp.Err != nil {
 			return m.handleTransientOrFail(nowMS, resp.Err)
 		}
+
 		actions := m.cancelHeartbeat()
 		m.fgRetry.reset()
 		rep := *resp.Report
@@ -564,6 +682,7 @@ func (m *Machine) handleForegroundResponse(nowMS int64, resp Response) []Action 
 			actions = append(actions, Action{Kind: ActDone, Verdict: rep.Verdict, Err: m.curExtraErr})
 			return actions
 		}
+
 		for _, d := range rep.Results {
 			if d.Disposition == queue.DispositionStale {
 				actions = append(actions, Action{
@@ -572,6 +691,7 @@ func (m *Machine) handleForegroundResponse(nowMS int64, resp Response) []Action 
 				})
 			}
 		}
+
 		m.curLease = queueapi.LeaseResponse{}
 		m.curResults = nil
 		switch rep.Verdict {
@@ -588,6 +708,7 @@ func (m *Machine) handleForegroundResponse(nowMS int64, resp Response) []Action 
 			return actions
 		}
 	}
+
 	return nil
 }
 
@@ -597,6 +718,7 @@ func (m *Machine) handleTransientOrFail(nowMS int64, err error) []Action {
 			return []Action{m.setForegroundTimer(nowMS + delay)}
 		}
 	}
+
 	return m.fail(err)
 }
 
@@ -701,6 +823,7 @@ func (m *Machine) cancelForeground() []Action {
 func (m *Machine) cancelHeartbeat() []Action {
 	m.hbOpID = 0
 	m.hbTimerGen++
+	m.resetHeartbeatRetry()
 	return []Action{{Kind: ActCancelTimer, TimerKind: TimerHeartbeat}}
 }
 
@@ -717,8 +840,13 @@ const (
 	statusPhaseNew statusPhase = iota
 	statusPhaseFetching
 	statusPhasePaging
+	statusPhaseConfirming
 	statusPhaseDone
 )
+
+func statusReportEligible(st queueapi.StatusResponse) bool {
+	return st.Verdict != queue.VerdictRunning && st.Counts.Unresolved == 0 && len(st.Conflicts) == 0
+}
 
 // StatusMachine fetches build status and, when finished with zero unresolved
 // tests and zero init conflicts, paginates /tests into a manifest.RunReport.
@@ -733,6 +861,7 @@ type StatusMachine struct {
 	fgRetry    retryState
 	status     queueapi.StatusResponse
 	report     manifest.RunReport
+	flaky      []FlakyTest
 	cursor     int
 }
 
@@ -741,6 +870,7 @@ func NewStatusMachine(cfg StatusMachineConfig) *StatusMachine {
 	if ent == nil {
 		ent = cryptoEntropy{}
 	}
+
 	return &StatusMachine{
 		buildID:  cfg.BuildID,
 		retryCfg: cfg.Retry.normalized(),
@@ -753,6 +883,7 @@ func (s *StatusMachine) Step(nowMS int64, ev Event) []Action {
 	if s.phase == statusPhaseDone {
 		return nil
 	}
+
 	if ev.Kind == EvSignal {
 		s.fgOpID = 0
 		s.fgTimerGen++
@@ -768,6 +899,7 @@ func (s *StatusMachine) Step(nowMS int64, ev Event) []Action {
 		if s.phase != statusPhaseNew {
 			return nil
 		}
+
 		s.phase = statusPhaseFetching
 		return []Action{s.sendStatus()}
 
@@ -775,9 +907,11 @@ func (s *StatusMachine) Step(nowMS int64, ev Event) []Action {
 		if ev.TimerKind != TimerForeground || ev.TimerGen != s.fgTimerGen {
 			return nil
 		}
-		if s.phase == statusPhaseFetching {
+
+		if s.phase == statusPhaseFetching || s.phase == statusPhaseConfirming {
 			return []Action{s.sendStatus()}
 		}
+
 		if s.phase == statusPhasePaging {
 			return []Action{s.sendListTests()}
 		}
@@ -786,6 +920,7 @@ func (s *StatusMachine) Step(nowMS int64, ev Event) []Action {
 		if ev.OpID == 0 || ev.OpID != s.fgOpID {
 			return nil
 		}
+
 		s.fgOpID = 0
 		if ev.Resp.Err != nil {
 			if queueapi.IsTransientError(ev.Resp.Err) {
@@ -794,23 +929,30 @@ func (s *StatusMachine) Step(nowMS int64, ev Event) []Action {
 					return []Action{{Kind: ActSetTimer, TimerKind: TimerForeground, TimerGen: s.fgTimerGen, AtMS: nowMS + delay}}
 				}
 			}
+
 			s.phase = statusPhaseDone
 			return []Action{{Kind: ActDone, Err: ev.Resp.Err}}
 		}
+
 		s.fgRetry.reset()
 
 		if s.phase == statusPhaseFetching {
 			s.status = *ev.Resp.Status
-			if s.status.Verdict == queue.VerdictRunning || s.status.Counts.Unresolved > 0 || len(s.status.Conflicts) > 0 {
+			if !statusReportEligible(s.status) {
 				st := s.status
 				s.phase = statusPhaseDone
 				return []Action{{Kind: ActDone, Verdict: st.Verdict, Status: &st, HasReport: false}}
 			}
+
+			// The total comes from the server, so it only sizes the map within
+			// the protocol's test limit. The paging check below still compares
+			// the real count with it.
 			s.report = manifest.RunReport{
 				Index:    0,
 				Machines: 1,
-				Tests:    make(timing.Report, s.status.Counts.Total),
+				Tests:    make(timing.Report, min(s.status.Counts.Total, queue.MaxTests)),
 			}
+			s.flaky = nil
 			s.cursor = 0
 			s.phase = statusPhasePaging
 			return []Action{s.sendListTests()}
@@ -825,32 +967,107 @@ func (s *StatusMachine) Step(nowMS int64, ev Event) []Action {
 				s.phase = statusPhaseFetching
 				return []Action{s.sendStatus()}
 			}
+
 			for _, tv := range page.Tests {
 				if tv.State == queue.StatusPassed && tv.Timed {
 					s.report.Tests[tv.Test] = timing.Observation{Timed: true, MS: tv.DurationMS}
 				} else {
 					s.report.Tests[tv.Test] = timing.Observation{Timed: false, MS: 0}
 				}
+
+				if isFlakyAttempts(tv.Attempts) {
+					s.flaky = append(s.flaky, FlakyTest{
+						Test:     tv.Test,
+						Attempts: slices.Clone(tv.Attempts),
+					})
+				}
 			}
+
 			if page.NextCursor == nil {
 				if len(s.report.Tests) != s.status.Counts.Total {
 					s.phase = statusPhaseDone
-					return []Action{{Kind: ActDone, Err: fmt.Errorf("incomplete test list from server: got %d tests, status reported %d", len(s.report.Tests), s.status.Counts.Total)}}
+					return []Action{{
+						Kind: ActDone,
+						Err: fmt.Errorf("incomplete test list from server: got %d tests, status reported %d",
+							len(s.report.Tests), s.status.Counts.Total),
+					}}
 				}
-				st := s.status
-				rep := s.report
-				s.phase = statusPhaseDone
-				return []Action{{Kind: ActDone, Verdict: st.Verdict, Status: &st, Report: &rep, HasReport: true}}
+
+				// Confirm /status once more after the last page so a late init conflict
+				// on a failed build (which keeps verdict "failed") still suppresses
+				// report-0.json.
+				s.phase = statusPhaseConfirming
+				return []Action{s.sendStatus()}
 			}
+
 			if *page.NextCursor <= s.cursor {
 				s.phase = statusPhaseDone
 				return []Action{{Kind: ActDone, Err: fmt.Errorf("list tests cursor did not advance (%d -> %d)", s.cursor, *page.NextCursor)}}
 			}
+
 			s.cursor = *page.NextCursor
 			return []Action{s.sendListTests()}
 		}
+
+		if s.phase == statusPhaseConfirming {
+			fresh := *ev.Resp.Status
+			s.phase = statusPhaseDone
+			if statusReportEligible(fresh) && fresh.Verdict == s.status.Verdict && fresh.Counts.Total == s.status.Counts.Total {
+				rep := s.report
+				flaky := sortFlakyTests(s.flaky)
+				return []Action{{Kind: ActDone, Verdict: fresh.Verdict, Status: &fresh, Report: &rep, Flaky: flaky, HasReport: true}}
+			}
+
+			return []Action{{Kind: ActDone, Verdict: fresh.Verdict, Status: &fresh, HasReport: false}}
+		}
 	}
+
 	return nil
+}
+
+// isFlakyAttempts reports whether attempts contain at least one failed or error
+// attempt followed by a passed attempt in the same build.
+func isFlakyAttempts(attempts []queue.AttemptRecord) bool {
+	seenFail := false
+	for _, att := range attempts {
+		switch att.Status {
+		case queue.AttemptFailed, queue.AttemptError:
+			seenFail = true
+		case queue.AttemptPassed:
+			if seenFail {
+				return true
+			}
+		}
+	}
+
+	return false
+}
+
+func sortFlakyTests(in []FlakyTest) []FlakyTest {
+	if len(in) == 0 {
+		return nil
+	}
+
+	out := slices.Clone(in)
+	slices.SortFunc(out, func(a, b FlakyTest) int {
+		return cmp.Or(
+			cmp.Compare(flakyFailCount(b.Attempts), flakyFailCount(a.Attempts)),
+			cmp.Compare(len(b.Attempts), len(a.Attempts)),
+			cmp.Compare(a.Test, b.Test),
+		)
+	})
+	return out
+}
+
+func flakyFailCount(attempts []queue.AttemptRecord) int {
+	n := 0
+	for _, att := range attempts {
+		if att.Status == queue.AttemptFailed || att.Status == queue.AttemptError {
+			n++
+		}
+	}
+
+	return n
 }
 
 func (s *StatusMachine) sendStatus() Action {
@@ -896,6 +1113,7 @@ func mapOutcomes(
 				DurationMS: 0,
 			}
 		}
+
 		return out
 	}
 
@@ -914,9 +1132,10 @@ func mapOutcomes(
 			extra = append(extra, path)
 		}
 	}
+
 	if len(extra) > 0 {
 		slices.Sort(extra)
-		return errorAll(), &ExtraFilesError{Extra: extra, Total: len(files)}
+		return errorAll(), &ExtraFilesError{Extra: extra}
 	}
 
 	anySiblingFailed := false
@@ -971,5 +1190,6 @@ func mapOutcomes(
 			DurationMS: dur,
 		}
 	}
+
 	return results, nil
 }

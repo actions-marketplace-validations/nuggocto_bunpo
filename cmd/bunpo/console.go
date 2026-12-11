@@ -6,6 +6,8 @@ import (
 	"os"
 	"runtime"
 	"strings"
+
+	"github.com/nuggocto/bunpo/internal/ci"
 )
 
 // console prints Bunpō's messages on standard error. In GitHub Actions,
@@ -43,7 +45,7 @@ var (
 const reset = "\x1b[0m"
 
 func newConsole(w io.Writer, getenv func(string) string) *console {
-	c := &console{w: w, github: getenv("GITHUB_ACTIONS") == "true"}
+	c := &console{w: w, github: ci.IsGitHubActions(getenv)}
 
 	if !c.github && colorful(w, getenv) {
 		c.colors = colors256
@@ -51,6 +53,7 @@ func newConsole(w io.Writer, getenv func(string) string) *console {
 			c.colors = trueColors
 		}
 	}
+
 	return c
 }
 
@@ -64,6 +67,7 @@ func colorful(w io.Writer, getenv func(string) string) bool {
 	if !ok {
 		return false
 	}
+
 	info, err := f.Stat()
 	if err != nil || info.Mode()&os.ModeCharDevice == 0 {
 		return false
@@ -74,11 +78,17 @@ func colorful(w io.Writer, getenv func(string) string) bool {
 	if runtime.GOOS == "windows" && getenv("WT_SESSION") == "" && getenv("TERM") == "" {
 		return false
 	}
+
 	return true
 }
 
 func (c *console) info(format string, a ...any) {
-	fmt.Fprintf(c.w, "bunpo: %s\n", fmt.Sprintf(format, a...))
+	msg := fmt.Sprintf(format, a...)
+	if c.github {
+		msg = strings.NewReplacer("\r\n", " ", "\r", " ", "\n", " ").Replace(msg)
+	}
+
+	fmt.Fprintf(c.w, "bunpo: %s\n", msg)
 }
 
 func (c *console) warn(format string, a ...any) {
@@ -88,6 +98,7 @@ func (c *console) warn(format string, a ...any) {
 		fmt.Fprintf(c.w, "::warning title=bunpo::%s\n", escapeData(msg))
 		return
 	}
+
 	fmt.Fprintf(c.w, "bunpo: %s %s\n", c.paint(c.colors.warn, "warning:"), msg)
 }
 
@@ -99,6 +110,7 @@ func (c *console) fail(cmd string, err error) {
 		fmt.Fprintf(c.w, "::error title=%s::%s\n", escapeProperty(who), escapeData(err.Error()))
 		return
 	}
+
 	fmt.Fprintf(c.w, "%s: %s %v\n", who, c.paint(c.colors.fail, "error:"), err)
 }
 
@@ -111,6 +123,7 @@ func (c *console) success(label, format string, a ...any) {
 		fmt.Fprintf(c.w, "::notice title=bunpo::%s\n", escapeData(label+": "+msg))
 		return
 	}
+
 	fmt.Fprintf(c.w, "bunpo: %s %s\n", c.paint(c.colors.ok, label+":"), msg)
 }
 
@@ -118,6 +131,7 @@ func (c *console) paint(color, text string) string {
 	if color == "" {
 		return text
 	}
+
 	return color + text + reset
 }
 

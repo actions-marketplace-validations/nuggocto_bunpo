@@ -2,6 +2,7 @@ package queueapi_test
 
 import (
 	"context"
+	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"net"
@@ -32,16 +33,20 @@ var defaultTestCfg = queue.Config{
 
 func newTestServer(t *testing.T, cfg queueapi.HandlerConfig) (*httptest.Server, *queueapi.Client) {
 	t.Helper()
+
 	if cfg.WriteToken == "" {
 		cfg.WriteToken = testWriteTok
 	}
+
 	if cfg.ReadToken == "" {
 		cfg.ReadToken = testReadTok
 	}
+
 	h, err := queueapi.NewHandler(cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
+
 	srv := httptest.NewServer(h)
 	t.Cleanup(srv.Close)
 	c, err := queueapi.NewClient(queueapi.ClientConfig{
@@ -52,6 +57,7 @@ func newTestServer(t *testing.T, cfg queueapi.HandlerConfig) (*httptest.Server, 
 	if err != nil {
 		t.Fatal(err)
 	}
+
 	return srv, c
 }
 
@@ -71,23 +77,30 @@ func (l *blockingLog) Append(ctx context.Context, buildID string, events []queue
 	if buildID == l.blockBuild {
 		l.enteredOnce.Do(func() { close(l.entered) })
 		<-l.release
+
 		if ctx.Err() != nil {
 			l.sawCancelled.Store(true)
 		}
 	}
+
 	if l.failUnwritten.Load() {
 		return fmt.Errorf("simulated clean write error: %w", queueapi.ErrAppendUnwritten)
 	}
+
 	if l.failUncertain.Load() {
 		return errors.New("simulated uncertain fsync error")
 	}
+
 	l.mu.Lock()
+
 	if l.appended == nil {
 		l.appended = make(map[string][]queue.EventType)
 	}
+
 	for _, ev := range events {
 		l.appended[buildID] = append(l.appended[buildID], ev.Type)
 	}
+
 	l.mu.Unlock()
 	return nil
 }
@@ -152,11 +165,14 @@ func TestSlowAppendDoesNotBlockOtherBuilds(t *testing.T) {
 	slowDone := make(chan error, 1)
 	go func() { slowDone <- initOne("b-slow", "r1") }()
 	<-log.entered
+
 	if err := initOne("b-fast", "r2"); err != nil {
 		close(log.release)
 		t.Fatalf("b-fast blocked by b-slow: %v", err)
 	}
+
 	close(log.release)
+
 	if err := <-slowDone; err != nil {
 		t.Fatalf("b-slow failed: %v", err)
 	}
@@ -181,6 +197,7 @@ func TestAppendErrorsPreserveInvariants(t *testing.T) {
 			wantGetStatus: 404,
 			wantGetCode:   queue.ErrCodeBuildNotFound,
 		},
+
 		{
 			name:          "uncertain on init returns 500 and marks build broken (500)",
 			op:            "init",
@@ -190,6 +207,7 @@ func TestAppendErrorsPreserveInvariants(t *testing.T) {
 			wantGetStatus: 500,
 			wantGetCode:   queueapi.ErrCodeInternalError,
 		},
+
 		{
 			name:          "unwritten on lease returns 503 and build stays healthy (200)",
 			op:            "lease",
@@ -198,6 +216,7 @@ func TestAppendErrorsPreserveInvariants(t *testing.T) {
 			wantCode:      queueapi.ErrCodeStorageError,
 			wantGetStatus: 200,
 		},
+
 		{
 			name:          "uncertain on lease returns 500 and marks build broken (500)",
 			op:            "lease",
@@ -233,6 +252,7 @@ func TestAppendErrorsPreserveInvariants(t *testing.T) {
 			} else {
 				log.failUncertain.Store(true)
 			}
+
 			var err error
 			if tc.op == "init" {
 				_, err = c.Init(ctx, queue.InitCommand{
@@ -245,6 +265,7 @@ func TestAppendErrorsPreserveInvariants(t *testing.T) {
 			} else {
 				_, err = c.Lease(ctx, bid, queue.LeaseCommand{RunnerID: "r1", RequestID: "q1"})
 			}
+
 			log.failUnwritten.Store(false)
 			log.failUncertain.Store(false)
 			assertAPIErr(t, err, tc.wantStatus, tc.wantCode)
@@ -254,8 +275,10 @@ func TestAppendErrorsPreserveInvariants(t *testing.T) {
 				if getErr != nil || st.Verdict != queue.VerdictRunning || st.Counts.Leased != 0 {
 					t.Fatalf("GET after unwritten lease = (%+v, %v); want running with 0 leased", st, getErr)
 				}
+
 				return
 			}
+
 			assertAPIErr(t, getErr, tc.wantGetStatus, tc.wantGetCode)
 		})
 	}
@@ -269,6 +292,7 @@ func TestIsTransientError(t *testing.T) {
 	}{
 		{"nil", nil, false},
 		{"HTTP 429 rate limited", &queueapi.APIError{HTTPStatus: 429, Code: "rate_limited"}, true},
+		{"HTTP 429 too many runners", &queueapi.APIError{HTTPStatus: 429, Code: queue.ErrCodeTooManyRunners}, false},
 		{"HTTP 500 boundary", &queueapi.APIError{HTTPStatus: 500, Code: queueapi.ErrCodeInternalError}, true},
 		{"HTTP 503 storage error", &queueapi.APIError{HTTPStatus: 503, Code: queueapi.ErrCodeStorageError}, true},
 		{"HTTP 499 just below 500", &queueapi.APIError{HTTPStatus: 499, Code: "client_closed"}, false},
@@ -301,6 +325,7 @@ func TestCapacityRetentionAndIdleEviction(t *testing.T) {
 		RetentionMS: 100_000,
 		Log:         log,
 	})
+
 	ctx := context.Background()
 	cfg := queue.Config{
 		Machines:       1,
@@ -309,6 +334,7 @@ func TestCapacityRetentionAndIdleEviction(t *testing.T) {
 		MaxAttempts:    3,
 		MaxBatch:       1,
 	}
+
 	initBuild := func(id string) error {
 		_, err := c.Init(ctx, queue.InitCommand{
 			BuildID:       id,
@@ -323,7 +349,9 @@ func TestCapacityRetentionAndIdleEviction(t *testing.T) {
 	if err := initBuild("b1"); err != nil {
 		t.Fatal(err)
 	}
+
 	nowMS.Store(1_005_000)
+
 	if err := initBuild("b2"); err != nil {
 		t.Fatal(err)
 	}
@@ -337,9 +365,11 @@ func TestCapacityRetentionAndIdleEviction(t *testing.T) {
 			foundB2 = true
 		}
 	}
+
 	log.mu.Lock()
 	b2Evs := log.appended["b2"]
 	log.mu.Unlock()
+
 	if !foundB2 || len(b2Evs) == 0 || b2Evs[len(b2Evs)-1] != queue.EventFinalized {
 		t.Fatalf("b2 deadline finalization failed: found=%t evs=%v", foundB2, b2Evs)
 	}
@@ -353,15 +383,19 @@ func TestCapacityRetentionAndIdleEviction(t *testing.T) {
 	if err := initBuild("b3"); err != nil {
 		t.Fatal(err)
 	}
+
 	if err := initBuild("b4"); err != nil {
 		t.Fatal(err)
 	}
+
 	log.failUncertain.Store(true)
 	_, _ = c.Lease(ctx, "b3", queue.LeaseCommand{RunnerID: "r1", RequestID: "q3"})
 	log.failUncertain.Store(false)
+
 	if err := initBuild("b5"); err != nil {
 		t.Fatalf("b5 should evict broken b3: %v", err)
 	}
+
 	_, err = c.Status(ctx, "b3")
 	assertAPIErr(t, err, 500, queueapi.ErrCodeInternalError)
 }
@@ -372,20 +406,26 @@ func TestClientURLRules(t *testing.T) {
 		rawURL        string
 		allowInsecure bool
 		wantOK        bool
+		forbidSubstr  string
 	}{
-		{"https host", "https://queue.example.com", false, true},
-		{"loopback IPv4 http", "http://127.0.0.1:8080", false, true},
-		{"loopback IPv6 http", "http://[::1]:8080", false, true},
-		{"localhost http", "http://localhost:8080", false, true},
-		{"remote host plain http refused", "http://queue.example.com", false, false},
-		{"remote host plain http allowed with flag", "http://queue.example.com", true, true},
-		{"non-loopback IPv4 plain http refused", "http://192.0.2.1:8080", false, false},
-		{"non-loopback IPv4 plain http allowed with flag", "http://192.0.2.1:8080", true, true},
-		{"non-loopback IPv6 plain http refused", "http://[2001:db8::1]:8080", false, false},
-		{"non-loopback IPv6 plain http allowed with flag", "http://[2001:db8::1]:8080", true, true},
-		{"unsupported ftp scheme", "ftp://queue.example.com", true, false},
-		{"embedded userinfo refused", "https://user:pass@queue.example.com", false, false},
-		{"missing host refused", "https://", false, false},
+		{"https host", "https://queue.example.com", false, true, ""},
+		{"loopback IPv4 http", "http://127.0.0.1:8080", false, true, ""},
+		{"loopback IPv6 http", "http://[::1]:8080", false, true, ""},
+		{"localhost http", "http://localhost:8080", false, true, ""},
+		{"remote host plain http refused", "http://queue.example.com", false, false, ""},
+		{"remote host plain http allowed with flag", "http://queue.example.com", true, true, ""},
+		{"non-loopback IPv4 plain http refused", "http://192.0.2.1:8080", false, false, ""},
+		{"non-loopback IPv4 plain http allowed with flag", "http://192.0.2.1:8080", true, true, ""},
+		{"non-loopback IPv6 plain http refused", "http://[2001:db8::1]:8080", false, false, ""},
+		{"non-loopback IPv6 plain http allowed with flag", "http://[2001:db8::1]:8080", true, true, ""},
+		{"unsupported ftp scheme", "ftp://queue.example.com", true, false, ""},
+		{"embedded userinfo refused on https", "https://user:s3cretpw@example.com", false, false, "s3cretpw"},
+		{"embedded userinfo refused on plain http without leaking password", "http://user:s3cretpw@example.com", false, false, "s3cretpw"},
+		{"unparseable url with password does not leak password", "http://user:s3cretpw@[::1", false, false, "s3cretpw"},
+		{"missing host refused", "https://", false, false, ""},
+		{"query string refused", "https://queue.example.com?foo=bar", false, false, ""},
+		{"empty query marker refused", "https://queue.example.com?", false, false, ""},
+		{"fragment refused", "https://queue.example.com#frag", false, false, ""},
 	}
 
 	for _, tc := range cases {
@@ -398,7 +438,74 @@ func TestClientURLRules(t *testing.T) {
 			if (err == nil) != tc.wantOK {
 				t.Fatalf("NewClient(%q, insecure=%t) err=%v; want ok=%t", tc.rawURL, tc.allowInsecure, err, tc.wantOK)
 			}
+			if tc.forbidSubstr != "" && err != nil && strings.Contains(err.Error(), tc.forbidSubstr) {
+				t.Fatalf("NewClient error leaked %q: %v", tc.forbidSubstr, err)
+			}
 		})
+	}
+}
+
+func TestListBuildsSurfacesStorageErrorOnDeadlineFinalize(t *testing.T) {
+	var nowMS atomic.Int64
+	nowMS.Store(1_000_000)
+	log := &blockingLog{}
+	srv, c := newTestServer(t, queueapi.HandlerConfig{
+		Clock: func() int64 { return nowMS.Load() },
+		Log:   log,
+	})
+
+	ctx := context.Background()
+	cfg := queue.Config{
+		Machines:       1,
+		LeaseTTLMS:     10_000,
+		BuildTimeoutMS: 60_000,
+		MaxAttempts:    3,
+		MaxBatch:       1,
+	}
+
+	if _, err := c.Init(ctx, queue.InitCommand{
+		BuildID:       "overdue-storage-err",
+		RunnerID:      "r1",
+		Config:        cfg,
+		Tests:         []string{"a.py"},
+		PredictionsMS: []*int64{nil},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Advance past deadline and inject a clean journal append failure.
+	nowMS.Store(1_065_000)
+	log.failUnwritten.Store(true)
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, srv.URL+"/api/v1/builds", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Authorization", "Bearer "+testReadTok)
+
+	resp, err := srv.Client().Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+
+	var errBody struct {
+		Error struct {
+			Code string `json:"code"`
+		} `json:"error"`
+	}
+	if err := json.UnmarshalRead(resp.Body, &errBody); err != nil {
+		t.Fatalf("decode error body: %v", err)
+	}
+	if resp.StatusCode != http.StatusServiceUnavailable || errBody.Error.Code != queueapi.ErrCodeStorageError {
+		t.Fatalf("GET /api/v1/builds = HTTP %d (%q); want 503 %q", resp.StatusCode, errBody.Error.Code, queueapi.ErrCodeStorageError)
+	}
+
+	// Once storage recovers, GET /api/v1/builds finalizes the build and returns 200.
+	log.failUnwritten.Store(false)
+	list := getListBuilds(t, srv.URL, testReadTok, srv.Client())
+	if len(list.Builds) != 1 || list.Builds[0].Verdict != queue.VerdictUnresolved {
+		t.Fatalf("GET /api/v1/builds after recovery = %+v; want 1 unresolved build", list.Builds)
 	}
 }
 
@@ -429,6 +536,7 @@ func TestClientMalformed200Bodies(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+
 			if _, err := c.Lease(context.Background(), "b1", queue.LeaseCommand{RunnerID: "r1", RequestID: "q1"}); err == nil {
 				t.Fatalf("Lease(%s) succeeded; want error", tc.body)
 			}
@@ -450,6 +558,7 @@ func TestClientRefusesRedirectWithoutLeakingToken(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+
 	_, err = c.Status(context.Background(), "b1")
 	if err == nil || !strings.Contains(err.Error(), "redirect") || strings.Contains(err.Error(), testWriteTok) {
 		t.Fatalf("redirect err = %v", err)
@@ -477,6 +586,7 @@ func TestClientTimeoutIsTransient(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+
 	_, err = c.Status(context.Background(), "b1")
 	if err == nil || !queueapi.IsTransientError(err) {
 		t.Fatalf("http.Client.Timeout err = %v (transient=%t)", err, queueapi.IsTransientError(err))
@@ -499,11 +609,13 @@ func TestSlowReaderDoesNotHoldBuildLock(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+
 	writeStarted := make(chan struct{})
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if strings.HasSuffix(r.URL.Path, "/tests") {
 			w = &notifyFirstWriteWriter{ResponseWriter: w, notify: writeStarted}
 		}
+
 		h.ServeHTTP(w, r)
 	}))
 	defer srv.Close()
@@ -512,16 +624,26 @@ func TestSlowReaderDoesNotHoldBuildLock(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+
 	ctx := context.Background()
 	pad := strings.Repeat("dir/", 110)
 	tests := make([]string, 1000)
 	preds := make([]*int64, 1000)
+
 	for i := range tests {
 		tests[i] = fmt.Sprintf("%st%04d.py", pad, i)
 	}
-	if _, err := c.Init(ctx, queue.InitCommand{BuildID: "slow-read", RunnerID: "r1", Config: defaultTestCfg, Tests: tests, PredictionsMS: preds}); err != nil {
+
+	if _, err := c.Init(ctx, queue.InitCommand{
+		BuildID:       "slow-read",
+		RunnerID:      "r1",
+		Config:        defaultTestCfg,
+		Tests:         tests,
+		PredictionsMS: preds,
+	}); err != nil {
 		t.Fatal(err)
 	}
+
 	l, err := c.Lease(ctx, "slow-read", queue.LeaseCommand{RunnerID: "r1", RequestID: "q1"})
 	if err != nil {
 		t.Fatal(err)
@@ -531,6 +653,7 @@ func TestSlowReaderDoesNotHoldBuildLock(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+
 	if tc, ok := conn.(*net.TCPConn); ok {
 		_ = tc.SetReadBuffer(4096)
 	}
@@ -540,6 +663,7 @@ func TestSlowReaderDoesNotHoldBuildLock(t *testing.T) {
 		"Authorization: Bearer %s\r\n" +
 		"Connection: close\r\n\r\n"
 	_, _ = fmt.Fprintf(conn, rawReq, testReadTok)
+
 	select {
 	case <-writeStarted:
 	case <-time.After(5 * time.Second):
@@ -559,11 +683,13 @@ func TestClientDisconnectDoesNotCancelAppendContext(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+
 	reqCancelled := make(chan struct{})
 	var cancelOnce sync.Once
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		done := make(chan struct{})
 		defer close(done)
+
 		go func() {
 			select {
 			case <-r.Context().Done():
@@ -571,6 +697,7 @@ func TestClientDisconnectDoesNotCancelAppendContext(t *testing.T) {
 			case <-done:
 			}
 		}()
+
 		h.ServeHTTP(w, r)
 	}))
 	defer srv.Close()
@@ -579,23 +706,85 @@ func TestClientDisconnectDoesNotCancelAppendContext(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+
 	reqCtx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() {
-		_, _ = c.Init(reqCtx, queue.InitCommand{BuildID: "b-disc", RunnerID: "r1", Config: defaultTestCfg, Tests: []string{"a.py"}, PredictionsMS: []*int64{nil}})
+		_, _ = c.Init(reqCtx, queue.InitCommand{
+			BuildID:       "b-disc",
+			RunnerID:      "r1",
+			Config:        defaultTestCfg,
+			Tests:         []string{"a.py"},
+			PredictionsMS: []*int64{nil},
+		})
 		close(done)
 	}()
+
 	<-log.entered
 	cancel()
+
 	select {
 	case <-reqCancelled:
 	case <-time.After(5 * time.Second):
 		close(log.release)
 		t.Fatal("timed out waiting for server request context cancellation")
 	}
+
 	close(log.release)
 	<-done
+
 	if log.sawCancelled.Load() {
 		t.Fatal("EventLog.Append context was cancelled when client disconnected")
+	}
+}
+
+func TestHandlerRejectsNonJSONContentType(t *testing.T) {
+	srv, _ := newTestServer(t, queueapi.HandlerConfig{})
+	req, err := http.NewRequest(http.MethodPost, srv.URL+"/api/v1/builds/ct-1/init", strings.NewReader(`{"version":1}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Authorization", "Bearer "+testWriteTok)
+	req.Header.Set("Content-Type", "text/plain")
+
+	resp, err := srv.Client().Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("status = %d; want 400", resp.StatusCode)
+	}
+	var env struct {
+		Error struct {
+			Code string `json:"code"`
+		} `json:"error"`
+	}
+	if err := json.UnmarshalRead(resp.Body, &env); err != nil {
+		t.Fatal(err)
+	}
+	if env.Error.Code != queue.ErrCodeInvalidRequest {
+		t.Fatalf("error.code = %q; want %q", env.Error.Code, queue.ErrCodeInvalidRequest)
+	}
+}
+
+func TestParseResponsesRejectInvalidEnums(t *testing.T) {
+	badStatus := []byte(`{"version":1,"build_id":"b1","digest":"` + strings.Repeat("a", 64) + `","verdict":"failed",` +
+		`"created_at_ms":1,"deadline_ms":100,"finished_at_ms":2,"last_seen_ms":2,` +
+		`"config":{"machines":1,"lease_ttl_ms":10000,"build_timeout_ms":60000,"max_attempts":1,"max_batch":1},` +
+		`"counts":{"total":1,"pending":0,"leased":0,"passed":0,"failed":1,"skipped":0,"unresolved":0},` +
+		`"conflicts_truncated":false,"conflicts":[],"runner_count":1,"runners":[],` +
+		`"slowest":[],"problem_count":1,"problems":[{"test_index":0,"test":"a.py","state":"failed | injected","generation":1}]}`)
+	if _, err := queueapi.ParseStatusResponse(http.StatusOK, badStatus); err == nil {
+		t.Fatal("ParseStatusResponse accepted invalid problem state")
+	}
+
+	badTests := []byte(`{"version":1,"build_id":"b1","verdict":"passed","next_cursor":null,"tests":[{` +
+		`"test_index":0,"test":"a.py","state":"passed","generation":1,"predicted_ms":0,"timed":true,"duration_ms":10,` +
+		`"attempts":[{"attempt_id":"0.1","generation":1,"lease_id":1,"runner_id":"r0","status":"passed\n| evil |","timed":true,"duration_ms":10,"leased_at_ms":1,"finished_at_ms":2}],` +
+		`"history":[],"history_truncated":false}]}`)
+	if _, err := queueapi.ParseListTestsResponse(http.StatusOK, badTests); err == nil {
+		t.Fatal("ParseListTestsResponse accepted invalid attempt status")
 	}
 }

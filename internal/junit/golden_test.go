@@ -27,6 +27,12 @@ func TestGolden(t *testing.T) {
 		// Relative to Playwright's testDir, "tests".
 		{"playwright", junit.Classname, "fast.spec.js", "slow.spec.js", "sub/fails.spec.js", "sub/skips.spec.js"},
 		{"rspec", junit.FileAttribute, "./spec/fast_spec.rb", "./spec/slow_spec.rb", "./spec/sub/fails_spec.rb", "./spec/sub/skips_spec.rb"},
+		{"bun", junit.FileAttribute, "tests/fast.test.js", "tests/slow.test.js", "tests/sub/fails.test.js", "tests/sub/skips.test.js"},
+		{"minitest", junit.FileAttribute, "test/fast_test.rb", "test/slow_test.rb", "test/sub/fails_test.rb", "test/sub/skips_test.rb"},
+		{"phpunit", junit.FileAttribute, "tests/FastTest.php", "tests/SlowTest.php", "tests/Sub/FailsTest.php", "tests/Sub/SkipsTest.php"},
+		{"java", junit.Classname, "com.example.FastTest", "com.example.SlowTest", "com.example.sub.FailsTest", "com.example.sub.SkipsTest"},
+		{"csharp", junit.Classname, "Sample.FastTests", "Sample.SlowTests", "Sample.Sub.FailsTests", "Sample.Sub.SkipsTests"},
+		{"swift", junit.Classname, "SampleTests.FastTests", "SampleTests.SlowTests", "SampleTests.FailsTests", "SampleTests.SkipsTests"},
 	}
 
 	for _, tc := range tests {
@@ -56,6 +62,58 @@ func TestGolden(t *testing.T) {
 				g, ok := got.Files[path]
 				if !ok || g.Cases != w.cases || g.Skipped != w.skipped || g.Failed != w.failed {
 					t.Fatalf("%s = %+v, %t; want %d cases, %d skipped, failed %t", path, g, ok, w.cases, w.skipped, w.failed)
+				}
+			}
+
+			if ms := got.Files[tc.slow].MS(); ms < 150 {
+				t.Fatalf("%s took %d ms; the sample sleeps 150 ms", tc.slow, ms)
+			}
+
+			compareGolden(t, filepath.Join("testdata", tc.runner, "expected.json"), got)
+		})
+	}
+}
+
+// TestGoldenLines reads two-column timing reports ("--format lines") from the
+// real runners (testdata/generate.sh).
+func TestGoldenLines(t *testing.T) {
+	tests := []struct {
+		runner                   string
+		fast, slow, fails, skips string
+	}{
+		{"cypress", "cypress/e2e/fast.cy.js", "cypress/e2e/slow.cy.js", "cypress/e2e/sub/fails.cy.js", "cypress/e2e/sub/skips.cy.js"},
+		{"dart", "test/fast_test.dart", "test/slow_test.dart", "test/sub/fails_test.dart", "test/sub/skips_test.dart"},
+		{"go", "example.com/sample/pkg/fast", "example.com/sample/pkg/slow", "example.com/sample/pkg/sub/fails", "example.com/sample/pkg/sub/skips"},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.runner, func(t *testing.T) {
+			f, err := os.Open(filepath.Join("testdata", tc.runner, "bunpo-times.txt"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer f.Close()
+
+			got, err := junit.ReadLines(f)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			// These hold whatever the timings of a regeneration.
+			if len(got.Files) != 4 {
+				t.Fatalf("files = %v; want the 4 sample files", got.Files)
+			}
+
+			want := map[string]bool{
+				tc.fast:  false,
+				tc.slow:  false,
+				tc.fails: true,
+				tc.skips: false,
+			}
+			for path, wantFailed := range want {
+				g, ok := got.Files[path]
+				if !ok || g.Cases != 1 || g.Failed != wantFailed {
+					t.Fatalf("%s = %+v, %t; want 1 entry, failed %t", path, g, ok, wantFailed)
 				}
 			}
 

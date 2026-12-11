@@ -24,30 +24,35 @@ func TestNewInventory(t *testing.T) {
 			raw:   []string{"b.py", "a.py", "B.py", "é.py", "z.py"},
 			want:  []string{"B.py", "a.py", "b.py", "z.py", "é.py"},
 		},
+
 		{
 			name:  "removes exact repeats",
 			style: split.POSIX,
 			raw:   []string{"a.py", "b.py", "a.py"},
 			want:  []string{"a.py", "b.py"},
 		},
+
 		{
 			name:  "removes . and empty components",
 			style: split.POSIX,
 			raw:   []string{"./tests//a.py"},
 			want:  []string{"tests/a.py"},
 		},
+
 		{
 			name:  "keeps spaces and case",
 			style: split.POSIX,
 			raw:   []string{"Tests/my test.py", "tests/my test.py"},
 			want:  []string{"Tests/my test.py", "tests/my test.py"},
 		},
+
 		{
 			name:  "converts Windows separators",
 			style: split.Windows,
 			raw:   []string{`tests\unit\a.py`, "tests/b.py"},
 			want:  []string{"tests/b.py", "tests/unit/a.py"},
 		},
+
 		{
 			name:  "empty list",
 			style: split.POSIX,
@@ -163,6 +168,14 @@ func TestTimingIDRulesMatchCanonical(t *testing.T) {
 		"a\x00.py",
 		"a\n.py",
 		"a\r.py",
+		"tests/slow.py::test_a",
+		"tests/slow.py::TestCls::test_route[a/b/../c]",
+		`tests/slow.py::test_re[a\b]`,
+		"tests/slow.py::",
+		"::test_a",
+		"../slow.py::test_a",
+		"C:/slow.py::test_a",
+		"./slow.py::test_a",
 	}
 
 	for _, id := range cases {
@@ -180,4 +193,58 @@ func TestTimingIDRulesMatchCanonical(t *testing.T) {
 				id, gotOK, timingErr, wantOK, c, err)
 		}
 	}
+}
+
+func TestSubFileInventory(t *testing.T) {
+	t.Run("mixed file and case IDs preserve selector verbatim", func(t *testing.T) {
+		raw := []string{
+			`.\tests\slow.py::TestAPI::test_escape[a\b]`,
+			`tests/slow.py::TestAPI::test_route[a/b/../c]`,
+			`./tests/fast.py`,
+		}
+		inv, err := split.NewInventory(raw, split.Windows)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		want := []string{
+			"tests/fast.py",
+			`tests/slow.py::TestAPI::test_escape[a\b]`,
+			"tests/slow.py::TestAPI::test_route[a/b/../c]",
+		}
+		if !slices.Equal(inv.IDs(), want) {
+			t.Fatalf("IDs = %q; want %q", inv.IDs(), want)
+		}
+	})
+
+	t.Run("POSIX preserves backslash inside selector but rejects backslash in file path", func(t *testing.T) {
+		if got, err := split.Canonical(`tests/slow.py::test_re[\d+]`, split.POSIX); err != nil || got != `tests/slow.py::test_re[\d+]` {
+			t.Fatalf("Canonical selector backslash = (%q, %v)", got, err)
+		}
+		if _, err := split.Canonical(`tests\slow.py::test_a`, split.POSIX); !errors.Is(err, split.ErrInvalidID) {
+			t.Fatalf("expected ErrInvalidID for backslash in POSIX file part, got %v", err)
+		}
+	})
+
+	t.Run("rejects mixing a whole file with cases inside it", func(t *testing.T) {
+		_, err := split.NewInventory([]string{"tests/slow.py", "tests/slow.py.extra", "tests/slow.py::test_a"}, split.POSIX)
+		if !errors.Is(err, split.ErrCollision) {
+			t.Fatalf("error = %v; want ErrCollision", err)
+		}
+	})
+
+	t.Run("rejects two spellings of the same case ID", func(t *testing.T) {
+		_, err := split.NewInventory([]string{"./tests/slow.py::test_a", "tests/slow.py::test_a"}, split.POSIX)
+		if !errors.Is(err, split.ErrCollision) {
+			t.Fatalf("error = %v; want ErrCollision", err)
+		}
+	})
+
+	t.Run("rejects empty selector or invalid file part", func(t *testing.T) {
+		for _, bad := range []string{"tests/slow.py::", "::test_a", "../slow.py::test_a", "/abs/slow.py::test_a", "C:/slow.py::test_a"} {
+			if _, err := split.Canonical(bad, split.POSIX); !errors.Is(err, split.ErrInvalidID) {
+				t.Fatalf("Canonical(%q) error = %v; want ErrInvalidID", bad, err)
+			}
+		}
+	})
 }

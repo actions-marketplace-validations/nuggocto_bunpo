@@ -2,6 +2,7 @@ package timing_test
 
 import (
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -16,7 +17,7 @@ func emptyFile() timing.File {
 func mustMerge(t *testing.T, base timing.File, reports ...timing.Report) timing.File {
 	t.Helper()
 
-	f, err := timing.Merge(base, reports)
+	f, err := timing.Merge(base, "", reports)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -43,6 +44,7 @@ func TestMerge(t *testing.T) {
 				"b.py": {Samples: []int64{80}, LastSeen: 1},
 			}},
 		},
+
 		{
 			name: "a failed file keeps its history and is marked seen",
 			base: timing.File{Run: 1, Tests: map[string]timing.Entry{
@@ -53,6 +55,7 @@ func TestMerge(t *testing.T) {
 				"a.py": {Samples: []int64{100, 110}, LastSeen: 2},
 			}},
 		},
+
 		{
 			name:    "a failure on the first run is seen with no samples",
 			base:    emptyFile(),
@@ -61,6 +64,7 @@ func TestMerge(t *testing.T) {
 				"a.py": {LastSeen: 1},
 			}},
 		},
+
 		{
 			name: "an unseen test keeps its last-seen run",
 			base: timing.File{Run: 4, Tests: map[string]timing.Entry{
@@ -72,6 +76,7 @@ func TestMerge(t *testing.T) {
 				"b.py": {Samples: []int64{9}, LastSeen: 5},
 			}},
 		},
+
 		{
 			name:    "an empty report from an empty shard still counts as a run",
 			base:    emptyFile(),
@@ -102,6 +107,7 @@ func TestMergeRejects(t *testing.T) {
 			wantErr: timing.ErrInvalidReport,
 			wantMsg: "a.py",
 		},
+
 		{
 			name:    "a negative duration",
 			base:    emptyFile(),
@@ -109,6 +115,7 @@ func TestMergeRejects(t *testing.T) {
 			wantErr: timing.ErrInvalidReport,
 			wantMsg: "a.py",
 		},
+
 		{
 			name:    "a duration above the limit",
 			base:    emptyFile(),
@@ -116,12 +123,14 @@ func TestMergeRejects(t *testing.T) {
 			wantErr: timing.ErrInvalidReport,
 			wantMsg: "a.py",
 		},
+
 		{
 			name:    "no reports",
 			base:    emptyFile(),
 			reports: nil,
 			wantErr: timing.ErrInvalidReport,
 		},
+
 		{
 			name:    "a non-canonical identifier in a report",
 			base:    emptyFile(),
@@ -129,6 +138,7 @@ func TestMergeRejects(t *testing.T) {
 			wantErr: timing.ErrInvalidReport,
 			wantMsg: "../a.py",
 		},
+
 		{
 			name: "an invalid base file",
 			base: timing.File{Run: 1, Tests: map[string]timing.Entry{
@@ -142,7 +152,7 @@ func TestMergeRejects(t *testing.T) {
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			_, err := timing.Merge(tc.base, tc.reports)
+			_, err := timing.Merge(tc.base, "", tc.reports)
 			if !errors.Is(err, tc.wantErr) {
 				t.Fatalf("error = %v; want %v", err, tc.wantErr)
 			}
@@ -208,11 +218,67 @@ func TestMergeIsOrderIndependent(t *testing.T) {
 
 func TestMergeLeavesBaseUnchanged(t *testing.T) {
 	samples := []int64{1, 2, 3, 4, 5}
-	base := timing.File{Run: 1, Tests: map[string]timing.Entry{
-		"a.py": {Samples: samples, LastSeen: 1},
-	}}
-	mustMerge(t, base, timing.Report{"a.py": {Timed: true, MS: 6}, "b.py": {Timed: true, MS: 1}})
-	if base.Run != 1 || len(base.Tests) != 1 || !slices.Equal(samples, []int64{1, 2, 3, 4, 5}) {
+	mergedRuns := []string{"r0"}
+	base := timing.File{
+		Run:        1,
+		MergedRuns: mergedRuns,
+		Tests: map[string]timing.Entry{
+			"a.py": {Samples: samples, LastSeen: 1},
+		},
+	}
+	out, err := timing.Merge(base, "r1", []timing.Report{{"a.py": {Timed: true, MS: 6}, "b.py": {Timed: true, MS: 1}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if base.Run != 1 || len(base.Tests) != 1 || !slices.Equal(samples, []int64{1, 2, 3, 4, 5}) || !slices.Equal(base.MergedRuns, []string{"r0"}) {
 		t.Fatalf("base changed to %+v", base)
+	}
+
+	if !slices.Equal(out.MergedRuns, []string{"r0", "r1"}) {
+		t.Fatalf("out.MergedRuns = %q; want [r0 r1]", out.MergedRuns)
+	}
+}
+
+func TestMergeTracksRunIDsAndRejectsAlreadyMerged(t *testing.T) {
+	f := emptyFile()
+	rep := []timing.Report{{"a.py": {Timed: true, MS: 10}}}
+
+	for i := 1; i <= timing.MaxMergedRuns+5; i++ {
+		id := fmt.Sprintf("run-%d", i)
+		var err error
+		f, err = timing.Merge(f, id, rep)
+		if err != nil {
+			t.Fatalf("merge %s: %v", id, err)
+		}
+	}
+
+	if len(f.MergedRuns) != timing.MaxMergedRuns {
+		t.Fatalf("len(MergedRuns) = %d; want %d", len(f.MergedRuns), timing.MaxMergedRuns)
+	}
+
+	// Oldest 5 (run-1..run-5) dropped; run-6..run-35 kept in order.
+	if f.MergedRuns[0] != "run-6" || f.MergedRuns[len(f.MergedRuns)-1] != "run-35" {
+		t.Fatalf("MergedRuns bounds = [%q .. %q]; want [run-6 .. run-35]", f.MergedRuns[0], f.MergedRuns[len(f.MergedRuns)-1])
+	}
+
+	// Merging an ID still in the window returns ErrAlreadyMerged.
+	if _, err := timing.Merge(f, "run-6", rep); !errors.Is(err, timing.ErrAlreadyMerged) {
+		t.Fatalf("duplicate merge err = %v; want %v", err, timing.ErrAlreadyMerged)
+	}
+
+	// Invalid run ID is rejected with ErrInvalidReport.
+	if _, err := timing.Merge(f, "bad\nid", rep); !errors.Is(err, timing.ErrInvalidReport) {
+		t.Fatalf("invalid run ID err = %v; want %v", err, timing.ErrInvalidReport)
+	}
+
+	// Empty run ID is never recorded or deduplicated.
+	beforeRuns := slices.Clone(f.MergedRuns)
+	f2, err := timing.Merge(f, "", rep)
+	if err != nil {
+		t.Fatalf("empty run ID merge: %v", err)
+	}
+	if !slices.Equal(f2.MergedRuns, beforeRuns) {
+		t.Fatalf("empty run ID altered MergedRuns: %q != %q", f2.MergedRuns, beforeRuns)
 	}
 }

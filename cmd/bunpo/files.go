@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"unicode"
 
 	"github.com/nuggocto/bunpo/internal/split"
 	"github.com/nuggocto/bunpo/internal/timing"
@@ -101,9 +102,11 @@ func writeFile(root *os.Root, name string, data []byte) (err error) {
 	if _, err = f.Write(data); err != nil {
 		return err
 	}
+
 	if err = f.Sync(); err != nil {
 		return err
 	}
+
 	if err = f.Close(); err != nil {
 		return err
 	}
@@ -117,7 +120,32 @@ func removeFile(root *os.Root, name string) error {
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil
 	}
+
 	return err
+}
+
+// removeStale deletes the named outputs of an earlier attempt from dir. Each
+// command calls it before any check that can fail, so a failed call never
+// leaves an older file for verify or merge to take as this attempt's. A
+// missing dir holds nothing stale and is not created.
+func removeStale(dir string, names ...string) error {
+	root, err := os.OpenRoot(dir)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+
+	for _, name := range names {
+		if err := removeFile(root, name); err != nil {
+			return err
+		}
+	}
+
+	return nil
 }
 
 // readTimings returns an empty timing file when there is none yet.
@@ -152,6 +180,7 @@ func readInventory(r io.Reader) (split.Inventory, error) {
 	if inv.Len() == 0 {
 		return split.Inventory{}, errors.New("the test list on standard input is empty; check the command that lists your test files")
 	}
+
 	return inv, nil
 }
 
@@ -169,6 +198,7 @@ func readList(r io.Reader) ([]string, error) {
 		if trimmed, ok := strings.CutSuffix(line, "\n"); ok {
 			line = strings.TrimSuffix(trimmed, "\r")
 		}
+
 		if line != "" {
 			ids = append(ids, line)
 		}
@@ -237,9 +267,28 @@ func plural(n int, one, many string) string {
 	return many
 }
 
+// safePath returns s unchanged unless it contains a Unicode control character,
+// in which case it quotes s so paths cannot inject ANSI escapes or break
+// single-line logs and tables.
+func safePath(s string) string {
+	for _, r := range s {
+		if unicode.IsControl(r) {
+			return strconv.Quote(s)
+		}
+	}
+
+	return s
+}
+
 // sample lists the first n items and counts the rest.
 func sample(items []string, n int) string {
-	shown := strings.Join(items[:min(n, len(items))], ", ")
+	k := min(n, len(items))
+	parts := make([]string, k)
+	for i := range k {
+		parts[i] = safePath(items[i])
+	}
+
+	shown := strings.Join(parts, ", ")
 	if len(items) > n {
 		shown += fmt.Sprintf(", and %d more", len(items)-n)
 	}

@@ -13,25 +13,73 @@ import (
 const maxListed = 10
 
 // Verify compares every manifest with the canonical input and returns each
-// problem, in a fixed order. None means the assignment is verified: every
-// machine present once, one digest, no test twice, the input covered. It says
-// nothing about what actually ran.
+// problem, in a fixed order. None means the assignment is verified: one run
+// ID, every machine present once, one digest, no test twice, the input
+// covered. It says nothing about what actually ran.
 func Verify(manifests []Manifest, input []string) []string {
 	if len(manifests) == 0 {
 		return []string{"no manifests found"}
 	}
 
-	problems := machineProblems(manifests)
+	var problems []string
+
+	byRun := make(map[string][]int)
+	for _, m := range manifests {
+		byRun[m.RunID] = append(byRun[m.RunID], m.Index)
+	}
+
+	if len(byRun) > 1 {
+		problems = append(problems, RunIDProblem(byRun))
+	}
+
+	problems = append(problems, machineProblems(manifests)...)
 
 	byDigest := make(map[string][]int)
 	for _, m := range manifests {
 		byDigest[m.Digest] = append(byDigest[m.Digest], m.Index)
 	}
+
 	if len(byDigest) > 1 {
 		problems = append(problems, digestProblem(byDigest))
 	}
 
 	return append(problems, coverageProblems(manifests, input)...)
+}
+
+// RunIDProblem describes a run-ID mismatch across machines grouped by run ID,
+// highlighting the machines outside the largest group when there is a strict
+// majority. Run IDs are quoted in full (never truncated); empty run IDs print
+// as "(no run ID)".
+func RunIDProblem(byRun map[string][]int) string {
+	ids := slices.SortedFunc(maps.Keys(byRun), func(a, b string) int {
+		return cmp.Or(cmp.Compare(len(byRun[b]), len(byRun[a])), cmp.Compare(a, b))
+	})
+
+	var parts []string
+	for _, id := range ids {
+		parts = append(parts, fmt.Sprintf("%s on %s", formatRunID(id), MachineList(byRun[id])))
+	}
+
+	detail := strings.Join(parts, "; ")
+	if len(ids) > 1 && len(byRun[ids[0]]) > len(byRun[ids[1]]) {
+		var odd []int
+		for _, id := range ids[1:] {
+			odd = append(odd, byRun[id]...)
+		}
+
+		return fmt.Sprintf("%s came from a different run than the other machines: %s",
+			MachineList(odd), detail)
+	}
+
+	return "machines came from different runs: " + detail
+}
+
+func formatRunID(id string) string {
+	if id == "" {
+		return "(no run ID)"
+	}
+
+	return strconv.Quote(id)
 }
 
 // machineProblems checks that every manifest agrees on the machine count and
@@ -49,14 +97,16 @@ func machineProblems(manifests []Manifest) []string {
 			badIndex = append(badIndex, fmt.Sprintf("manifest index %d is out of range for %d machines", m.Index, m.Machines))
 		}
 	}
+
 	slices.Sort(badIndex)
 	problems = append(problems, badIndex...)
 
 	if len(byCount) > 1 {
 		var parts []string
 		for _, n := range slices.Sorted(maps.Keys(byCount)) {
-			parts = append(parts, fmt.Sprintf("%d on %s", n, machineList(byCount[n])))
+			parts = append(parts, fmt.Sprintf("%d on %s", n, MachineList(byCount[n])))
 		}
+
 		problems = append(problems, "machines disagree on the machine count: "+strings.Join(parts, "; "))
 	}
 
@@ -92,17 +142,20 @@ func coverageProblems(manifests []Manifest, input []string) []string {
 		if inInput[id] {
 			continue
 		}
+
 		inInput[id] = true
 		if owners[id] == nil {
 			missing = append(missing, id)
 		}
 	}
+
 	slices.Sort(missing)
 
 	for _, id := range slices.Sorted(maps.Keys(owners)) {
 		if len(owners[id]) > 1 {
-			twice = append(twice, fmt.Sprintf("%s (%s)", id, machineList(owners[id])))
+			twice = append(twice, fmt.Sprintf("%s (%s)", id, MachineList(owners[id])))
 		}
+
 		if !inInput[id] {
 			extra = append(extra, id)
 		}
@@ -112,9 +165,11 @@ func coverageProblems(manifests []Manifest, input []string) []string {
 	if len(twice) > 0 {
 		problems = append(problems, listProblem("assigned to more than one machine", twice))
 	}
+
 	if len(missing) > 0 {
 		problems = append(problems, listProblem("in the input but assigned to no machine", missing))
 	}
+
 	if len(extra) > 0 {
 		problems = append(problems, listProblem("assigned but not in the input", extra))
 	}
@@ -128,9 +183,10 @@ func digestProblem(byDigest map[string][]int) string {
 	digests := slices.SortedFunc(maps.Keys(byDigest), func(a, b string) int {
 		return cmp.Or(cmp.Compare(len(byDigest[b]), len(byDigest[a])), cmp.Compare(a, b))
 	})
+
 	var parts []string
 	for _, d := range digests {
-		parts = append(parts, fmt.Sprintf("%s… on %s", d[:min(12, len(d))], machineList(byDigest[d])))
+		parts = append(parts, fmt.Sprintf("%s… on %s", d[:min(12, len(d))], MachineList(byDigest[d])))
 	}
 
 	detail := strings.Join(parts, "; ")
@@ -141,7 +197,7 @@ func digestProblem(byDigest map[string][]int) string {
 		}
 
 		return fmt.Sprintf("%s split a different input or used different timings than the other machines: %s",
-			machineList(odd), detail)
+			MachineList(odd), detail)
 	}
 
 	return "machines split different inputs or used different timings: " + detail
@@ -169,7 +225,9 @@ func largestGroup(groups map[int][]int) int {
 	return best
 }
 
-func machineList(indexes []int) string {
+// MachineList names machines for a message, in order: "machine 3" or
+// "machines 0, 2, 5".
+func MachineList(indexes []int) string {
 	sorted := slices.Sorted(slices.Values(indexes))
 	names := make([]string, len(sorted))
 	for i, n := range sorted {
