@@ -7,6 +7,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+
+	"github.com/nuggocto/bunpo/internal/diagnostic"
 )
 
 // maxListed caps the tests one problem names.
@@ -128,50 +130,49 @@ func machineProblems(manifests []Manifest) []string {
 
 // coverageProblems checks that the shares cover the input exactly once.
 func coverageProblems(manifests []Manifest, input []string) []string {
-	owners := make(map[string][]int)
+	// The usual case is one owner per test. Only duplicates need a list.
+	owners := make(map[string]int, len(input))
+	duplicates := make(map[string][]int)
 	for _, m := range manifests {
 		for _, id := range m.Tests {
-			owners[id] = append(owners[id], m.Index)
+			first, seen := owners[id]
+			if !seen {
+				owners[id] = m.Index
+				continue
+			}
+			if duplicates[id] == nil {
+				duplicates[id] = []int{first}
+			}
+			duplicates[id] = append(duplicates[id], m.Index)
 		}
 	}
 
 	inInput := make(map[string]bool, len(input))
-	var twice, missing, extra []string
-
+	var missing, extra []string
 	for _, id := range input {
 		if inInput[id] {
 			continue
 		}
-
 		inInput[id] = true
-		if owners[id] == nil {
+		if _, ok := owners[id]; !ok {
 			missing = append(missing, id)
 		}
 	}
-
-	slices.Sort(missing)
-
-	for _, id := range slices.Sorted(maps.Keys(owners)) {
-		if len(owners[id]) > 1 {
-			twice = append(twice, fmt.Sprintf("%s (%s)", id, MachineList(owners[id])))
-		}
-
+	for id := range owners {
 		if !inInput[id] {
 			extra = append(extra, id)
 		}
 	}
 
 	var problems []string
-	if len(twice) > 0 {
-		problems = append(problems, listProblem("assigned to more than one machine", twice))
+	if len(duplicates) > 0 {
+		problems = append(problems, listProblem("assigned to more than one machine", slices.Collect(maps.Keys(duplicates)), duplicates))
 	}
-
 	if len(missing) > 0 {
-		problems = append(problems, listProblem("in the input but assigned to no machine", missing))
+		problems = append(problems, listProblem("in the input but assigned to no machine", missing, nil))
 	}
-
 	if len(extra) > 0 {
-		problems = append(problems, listProblem("assigned but not in the input", extra))
+		problems = append(problems, listProblem("assigned but not in the input", extra, nil))
 	}
 
 	return problems
@@ -203,8 +204,15 @@ func digestProblem(byDigest map[string][]int) string {
 	return "machines split different inputs or used different timings: " + detail
 }
 
-func listProblem(what string, ids []string) string {
-	shown := ids[:min(len(ids), maxListed)]
+func listProblem(what string, ids []string, duplicates map[string][]int) string {
+	slices.Sort(ids)
+	shown := make([]string, min(len(ids), maxListed))
+	for i := range shown {
+		shown[i] = diagnostic.Path(ids[i])
+		if indexes := duplicates[ids[i]]; len(indexes) > 0 {
+			shown[i] += " (" + MachineList(indexes) + ")"
+		}
+	}
 	msg := fmt.Sprintf("%d %s %s: %s", len(ids), plural(len(ids), "test", "tests"), what, strings.Join(shown, ", "))
 	if len(ids) > len(shown) {
 		msg += fmt.Sprintf(", and %d more", len(ids)-len(shown))

@@ -56,7 +56,6 @@ type resolvedString struct {
 	value    string
 	set      bool
 	source   sourceKind
-	flagName string
 	envVar   ci.EnvString
 	provider ci.Provider
 }
@@ -72,10 +71,9 @@ func resolveRunID(flagSet bool, flagVal string, env ci.Env) (resolvedString, err
 		}
 
 		return resolvedString{
-			value:    flagVal,
-			set:      true,
-			source:   sourceFlag,
-			flagName: "--run-id",
+			value:  flagVal,
+			set:    true,
+			source: sourceFlag,
 		}, nil
 	}
 
@@ -157,7 +155,6 @@ func runIDNote(r resolvedString) string {
 
 type resolvedSpeeds struct {
 	values []split.Speed
-	raw    string
 	set    bool
 	source sourceKind
 }
@@ -193,7 +190,6 @@ func resolveSpeeds(flagSet bool, flagVal string, env ci.Env, tot resolvedInt) (r
 
 	return resolvedSpeeds{
 		values: vals,
-		raw:    raw,
 		set:    true,
 		source: src,
 	}, nil

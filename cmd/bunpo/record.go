@@ -10,6 +10,7 @@ import (
 	"slices"
 
 	"github.com/nuggocto/bunpo/internal/ci"
+	"github.com/nuggocto/bunpo/internal/diagnostic"
 	"github.com/nuggocto/bunpo/internal/junit"
 	"github.com/nuggocto/bunpo/internal/manifest"
 	"github.com/nuggocto/bunpo/internal/split"
@@ -29,11 +30,12 @@ var fileSources = map[string]junit.Source{
 }
 
 type reportOptions struct {
-	format     string
-	src        junit.Source
-	caseFrom   string
-	prefix     string
-	splitFiles map[string]bool
+	requireEntries bool
+	format         string
+	src            junit.Source
+	caseFrom       string
+	prefix         string
+	splitFiles     map[string]bool
 }
 
 func splitFileSet(ids []string) map[string]bool {
@@ -52,33 +54,34 @@ func splitFileSet(ids []string) map[string]bool {
 func cmdRecord(args []string, _ io.Reader, _ io.Writer, con *console, getenv func(string) string) error {
 	fs := newFlags("record", "record [--index N] [--dir DIR] [--format junit|lines] [--file-from file|classname|suite] [--case-from name] [--path-prefix DIR] [REPORT...]", con)
 	dir := fs.String("dir", defaultDir, "directory for Bunpō's files")
-	indexFlag := fs.Int("index", 0, "this machine's index, as given to split (from BUNPO_INDEX or CI env if unset)")
+	indexFlag := fs.decimal("index", "this machine's index, as given to split (from BUNPO_INDEX or CI env if unset)")
 	format := fs.String("format", "junit", `"junit" for JUnit XML, or "lines" for a path and milliseconds per line`)
 	fileFrom := fs.String("file-from", "file", `where JUnit reports keep each test's file: "file", "classname" or "suite"`)
 	caseFrom := fs.String("case-from", "", `match JUnit test cases in split files as file::name ("name" only, requires --format junit)`)
 	prefix := fs.String("path-prefix", "", "directory to put before every path in the reports")
 
-	if err := fs.parse(args); err != nil {
-		return err
+	parseErr := fs.parse(args)
+	if !fs.canClean(args, parseErr) {
+		return parseErr
 	}
 
 	visited := visitedFlags(fs.FlagSet)
 	env := ci.Detect(getenv, split.MaxMachines)
 
 	idx, err := resolveIndex(visited["index"], *indexFlag, env, true, split.MaxMachines)
+	if err == nil && idx.set {
+		if err := removeStale(*dir, reportName(idx.value)); err != nil {
+			return err
+		}
+	}
+	if parseErr != nil {
+		return parseErr
+	}
 	if err != nil {
 		return fs.fail("%v", err)
 	}
-
 	if !idx.set {
 		return fs.fail("--index is required; %s", missingFlagHint("record", env.Recognized))
-	}
-
-	// Remove any report left by an earlier record attempt on this machine
-	// before any check below can fail, so a failure never leaves a stale
-	// report behind for merge.
-	if err := removeStale(*dir, reportName(idx.value)); err != nil {
-		return err
 	}
 
 	src, ok := fileSources[*fileFrom]
@@ -259,7 +262,7 @@ func compareWithManifest(con *console, m manifest.Manifest, files map[string]jun
 
 	case len(extra) > 0 && len(extra) == len(files):
 		return fmt.Errorf("none of the %d files in the reports were assigned to machine %d (first: %s); "+
-			"check --index, --file-from and --path-prefix%s", len(files), m.Index, safePath(extra[0]), splitHint)
+			"check --index, --file-from and --path-prefix%s", len(files), m.Index, diagnostic.Path(extra[0]), splitHint)
 
 	case len(extra) > 0:
 		n := len(extra)
@@ -300,7 +303,7 @@ func runReport(m manifest.Manifest, speed split.Speed, files map[string]junit.Fi
 			if !ok {
 				return manifest.RunReport{}, 0, 0, fmt.Errorf(
 					"%s scaled by speed %s exceeds %d ms; use speed 1 for your reference machine (for example --speeds 1.6,1)",
-					safePath(id), speed.Text, timing.MaxDurationMS,
+					diagnostic.Path(id), speed.Text, timing.MaxDurationMS,
 				)
 			}
 			report.Tests[id] = timing.Observation{Timed: true, MS: ms}
@@ -322,6 +325,11 @@ func readReports(paths []string, opts reportOptions) (map[string]junit.File, err
 			return nil, err
 		}
 
+		// Once reports are combined, a sibling can hide an empty file.
+		if opts.requireEntries && len(r.Files) == 0 {
+			return nil, fmt.Errorf("%s: report contains no entries", diagnostic.Path(path))
+		}
+
 		bytesRead += n
 		if bytesRead > maxAllReports {
 			return nil, fmt.Errorf("reports add up to more than %d bytes", maxAllReports)
@@ -337,7 +345,7 @@ func readReports(paths []string, opts reportOptions) (map[string]junit.File, err
 				var err error
 				id, err = reportID(raw, opts.prefix)
 				if err != nil {
-					return nil, fmt.Errorf("%s: %w", path, err)
+					return nil, fmt.Errorf("%s: %w", diagnostic.Path(path), err)
 				}
 			}
 
@@ -347,7 +355,7 @@ func readReports(paths []string, opts reportOptions) (map[string]junit.File, err
 
 			sum, ok := files[id].Add(file)
 			if !ok {
-				return nil, fmt.Errorf("%s adds up to more than %d ms across the reports", safePath(id), timing.MaxDurationMS)
+				return nil, fmt.Errorf("%s adds up to more than %d ms across the reports", diagnostic.Path(id), timing.MaxDurationMS)
 			}
 
 			files[id] = sum
@@ -379,7 +387,7 @@ func readReport(path string, opts reportOptions) (junit.Report, int64, error) {
 
 	f, err := root.Open(filepath.Base(path))
 	if err != nil {
-		return junit.Report{}, 0, fmt.Errorf("%s: %w", path, err)
+		return junit.Report{}, 0, fmt.Errorf("%s: %w", diagnostic.Path(path), err)
 	}
 	defer f.Close()
 
@@ -412,10 +420,10 @@ func readReport(path string, opts reportOptions) (junit.Report, int64, error) {
 
 	switch {
 	case errors.Is(err, junit.ErrNoFile):
-		return junit.Report{}, 0, fmt.Errorf("%s: %w; %s", path, err, noFileHint)
+		return junit.Report{}, 0, fmt.Errorf("%s: %w; %s", diagnostic.Path(path), err, noFileHint)
 
 	case err != nil:
-		return junit.Report{}, 0, fmt.Errorf("%s: %w", path, err)
+		return junit.Report{}, 0, fmt.Errorf("%s: %w", diagnostic.Path(path), err)
 	}
 
 	return r, counted.n, nil

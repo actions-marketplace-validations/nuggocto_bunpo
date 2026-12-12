@@ -683,6 +683,10 @@ func TestFailedCallsLeaveNoStaleFiles(t *testing.T) {
 		files    []string
 		wantCode int
 	}{
+		{"invalid machine count", suite, []string{"plan", "--dir", "DIR", "--total", "invalid"}, []string{"plan.json"}, 2},
+		{"split with malformed total", suite, []string{"split", "--dir", "DIR", "--index", "0", "--total", "invalid"}, split, 2},
+		{"record with unknown flag", "", []string{"record", "--dir", "DIR", "--index", "0", "--bad-flag"}, []string{"report-0.json"}, 2},
+		{"status with unknown flag", "", slices.Concat(status, []string{"--bad-flag"}), []string{"report-0.json"}, 2},
 		{"plan with no machines", suite, []string{"plan", "--dir", "DIR", "--total", "0"}, []string{"plan.json"}, 2},
 		{"plan with an empty run ID", suite, []string{"plan", "--dir", "DIR", "--total", "2", "--run-id", ""}, []string{"plan.json"}, 2},
 		{"plan with an empty list", "", []string{"plan", "--dir", "DIR", "--total", "2"}, []string{"plan.json"}, 2},
@@ -710,8 +714,8 @@ func TestFailedCallsLeaveNoStaleFiles(t *testing.T) {
 			}
 
 			for _, name := range tc.files {
-				if _, err := os.Stat(filepath.Join(dir, name)); err == nil {
-					t.Errorf("%s is left after the failed call", name)
+				if _, err := os.Stat(filepath.Join(dir, name)); !os.IsNotExist(err) {
+					t.Errorf("expected %s to be removed, stat returned %v", name, err)
 				}
 			}
 		})
@@ -745,6 +749,54 @@ func TestFailedCallsLeaveNoStaleFiles(t *testing.T) {
 			t.Error("a failed plan created its directory")
 		}
 	})
+}
+
+func TestAmbiguousOutputPreserved(t *testing.T) {
+	dir := t.TempDir()
+	other := t.TempDir()
+	for _, name := range []string{"plan.json", "manifest-0.json", "report-0.json"} {
+		put(t, filepath.Join(dir, name), []byte("{}"))
+	}
+
+	for _, args := range [][]string{
+		{"plan", "--dir", dir, "--bad", "--dir", other},
+		{"plan", "--dir", dir, "--dir"},
+		{"split", "--dir", dir, "--index", "0", "--bad", "--index=1"},
+		{"record", "--dir", dir, "--index", "0", "--index"},
+		{"record", "--dir", dir, "--index", "0", "--index", "00"},
+	} {
+		if code, _, _ := bunpo(t, suite, args...); code != 2 {
+			t.Fatalf("%v: exit %d, want 2", args, code)
+		}
+		if entries, err := os.ReadDir(dir); err != nil || len(entries) != 3 {
+			t.Fatalf("%v changed an ambiguous output directory: %v %v", args, entries, err)
+		}
+	}
+}
+
+func TestDecimalShardFlags(t *testing.T) {
+	dir := t.TempDir()
+	for _, value := range []string{"010", "+1", "0x2", "1_0", " 1", "1 ", ""} {
+		for _, args := range [][]string{
+			{"split", "--dir", dir, "--total", "12", "--index", value},
+			{"plan", "--dir", dir, "--total", value},
+		} {
+			if code, _, stderr := bunpo(t, suite, args...); code != 2 {
+				t.Errorf("%q: exit %d, want 2\n%s", args, code, stderr)
+			}
+		}
+	}
+}
+
+func BenchmarkRepeatedInventory(b *testing.B) {
+	text := strings.Repeat("a\n", 100_000)
+	b.ReportAllocs()
+	for b.Loop() {
+		inv, err := readInventory(strings.NewReader(text))
+		if err != nil || inv.Len() != 1 {
+			b.Fatalf("got %d identifiers: %v", inv.Len(), err)
+		}
+	}
 }
 
 // withDir returns args with every "DIR" replaced by dir.

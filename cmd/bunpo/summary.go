@@ -9,6 +9,7 @@ import (
 	"strings"
 	"text/tabwriter"
 
+	"github.com/nuggocto/bunpo/internal/diagnostic"
 	"github.com/nuggocto/bunpo/internal/queue"
 	"github.com/nuggocto/bunpo/internal/queuerunner"
 	"github.com/nuggocto/bunpo/internal/timing"
@@ -279,7 +280,7 @@ func renderTimingSummaryText(data timingSummaryData) string {
 	tw := tabwriter.NewWriter(&b, 0, 0, 2, ' ', 0)
 	fmt.Fprintln(tw, "  FILE\tMEDIAN\tRANGE\tSAMPLES")
 	for _, s := range data.Slowest {
-		fmt.Fprintf(tw, "  %s\t%s\t%s\t%d\n", safePath(s.Path), formatMS(s.MedianMS), formatRange(s), s.Samples)
+		fmt.Fprintf(tw, "  %s\t%s\t%s\t%d\n", diagnostic.Path(s.Path), formatMS(s.MedianMS), formatRange(s), s.Samples)
 	}
 	_ = tw.Flush()
 
@@ -397,7 +398,7 @@ func stderrSlowestLine(data timingSummaryData) string {
 
 	parts := make([]string, len(slowest))
 	for i, s := range slowest {
-		parts[i] = safePath(s.Path) + " " + formatMS(s.MedianMS)
+		parts[i] = diagnostic.Path(s.Path) + " " + formatMS(s.MedianMS)
 	}
 
 	return "slowest: " + strings.Join(parts, ", ")

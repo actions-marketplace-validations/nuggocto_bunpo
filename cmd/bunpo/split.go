@@ -8,6 +8,7 @@ import (
 	"slices"
 
 	"github.com/nuggocto/bunpo/internal/ci"
+	"github.com/nuggocto/bunpo/internal/diagnostic"
 	"github.com/nuggocto/bunpo/internal/manifest"
 	"github.com/nuggocto/bunpo/internal/split"
 )
@@ -15,14 +16,15 @@ import (
 func cmdSplit(args []string, stdin io.Reader, stdout io.Writer, con *console, getenv func(string) string) error {
 	fs := newFlags("split", "split [--index N] [--total M] [--speeds S,...] [--dir DIR] [--plan] [--run-id ID] < tests.txt", con)
 	dir := fs.String("dir", defaultDir, "directory for Bunpō's files")
-	indexFlag := fs.Int("index", 0, "this machine's index, from 0 to total-1 (from BUNPO_INDEX or CI env if unset)")
-	totalFlag := fs.Int("total", 0, "number of machines (from BUNPO_TOTAL or CI env if unset; optional with --plan)")
+	indexFlag := fs.decimal("index", "this machine's index, from 0 to total-1 (from BUNPO_INDEX or CI env if unset)")
+	totalFlag := fs.decimal("total", "number of machines (from BUNPO_TOTAL or CI env if unset; optional with --plan)")
 	speedsFlag := fs.String("speeds", "", "comma-separated relative speed per machine, e.g. 1.6,1 (from BUNPO_SPEEDS if unset)")
 	fromPlan := fs.Bool("plan", false, "take this machine's share from plan.json instead of stdin")
 	runIDFlag := fs.String("run-id", "", "identifier for this CI run (from BUNPO_RUN_ID or CI env if unset)")
 
-	if err := fs.parse(args); err != nil {
-		return err
+	parseErr := fs.parse(args)
+	if !fs.canClean(args, parseErr) {
+		return parseErr
 	}
 
 	visited := visitedFlags(fs.FlagSet)
@@ -36,6 +38,10 @@ func cmdSplit(args []string, stdin io.Reader, stdout io.Writer, con *console, ge
 		if err := removeStale(*dir, manifestName(idx.value), reportName(idx.value)); err != nil {
 			return err
 		}
+	}
+
+	if parseErr != nil {
+		return parseErr
 	}
 
 	if fs.NArg() > 0 {
@@ -218,18 +224,23 @@ func shareFromPlan(root *os.Root, dir string, idx, tot resolvedInt, runID resolv
 func cmdPlan(args []string, stdin io.Reader, _ io.Writer, con *console, getenv func(string) string) error {
 	fs := newFlags("plan", "plan [--total M] [--speeds S,...] [--dir DIR] [--run-id ID] < tests.txt", con)
 	dir := fs.String("dir", defaultDir, "directory for Bunpō's files")
-	totalFlag := fs.Int("total", 0, "number of machines (from BUNPO_TOTAL if unset)")
+	totalFlag := fs.decimal("total", "number of machines (from BUNPO_TOTAL if unset)")
 	speedsFlag := fs.String("speeds", "", "comma-separated relative speed per machine, e.g. 1.6,1 (from BUNPO_SPEEDS if unset)")
 	runIDFlag := fs.String("run-id", "", "identifier for this CI run (from BUNPO_RUN_ID or CI env if unset)")
 
-	if err := fs.parse(args); err != nil {
-		return err
+	parseErr := fs.parse(args)
+	if !fs.canClean(args, parseErr) {
+		return parseErr
 	}
 
 	// Remove any leftover plan before the checks below, so a failed plan
 	// never leaves an older run's plan behind in a reused directory.
 	if err := removeStale(*dir, planName); err != nil {
 		return err
+	}
+
+	if parseErr != nil {
+		return parseErr
 	}
 
 	if fs.NArg() > 0 {
@@ -334,7 +345,7 @@ func printSummary(con *console, p split.Plan, found bool, dir string) {
 	}
 
 	if hasKnown && len(p.Tests) > 0 {
-		longest := safePath(p.Tests[slices.Index(p.Durations, p.LargestMS())])
+		longest := diagnostic.Path(p.Tests[slices.Index(p.Durations, p.LargestMS())])
 
 		if p.DefaultSpeeds() {
 			average := formatMS(p.TotalMS() / int64(p.Machines))

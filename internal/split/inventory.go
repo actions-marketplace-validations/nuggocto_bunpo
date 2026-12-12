@@ -3,6 +3,7 @@ package split
 import (
 	"errors"
 	"fmt"
+	"iter"
 	"slices"
 	"strings"
 	"unicode/utf8"
@@ -31,7 +32,7 @@ const (
 )
 
 // Inventory is a canonical list of test identifiers: repository-relative,
-// slash-separated, unique and sorted by bytes. Only NewInventory builds one.
+// slash-separated, unique and sorted by bytes.
 type Inventory struct {
 	ids []string
 }
@@ -46,16 +47,37 @@ func SplitCaseID(id string) (file, selector string, isCase bool) {
 // naming both; exact repeats are dropped. Mixing a whole file ("a.py") with
 // cases inside that file ("a.py::test_x") also fails so nothing runs twice.
 func NewInventory(raw []string, style PathStyle) (Inventory, error) {
+	return newInventory(slices.Values(raw), len(raw), style)
+}
+
+// InventoryFromLines reads LF or CRLF identifiers without storing a slice
+// entry for every duplicate line. Blank lines are ignored.
+func InventoryFromLines(text string, style PathStyle) (Inventory, error) {
+	lines := func(yield func(string) bool) {
+		for line := range strings.Lines(text) {
+			// A bare CR is part of the identifier and must fail validation.
+			if trimmed, ok := strings.CutSuffix(line, "\n"); ok {
+				line = strings.TrimSuffix(trimmed, "\r")
+			}
+			if line != "" && !yield(line) {
+				return
+			}
+		}
+	}
+	return newInventory(lines, strings.Count(text, "\n")+1, style)
+}
+
+func newInventory(raw iter.Seq[string], count int, style PathStyle) (Inventory, error) {
 	if style != POSIX && style != Windows {
 		return Inventory{}, fmt.Errorf("%w %d", ErrPathStyle, style)
 	}
 
 	// Repeated lines can make raw much longer than the tests it names.
-	size := min(len(raw), MaxTests)
+	size := min(count, MaxTests)
 	spelling := make(map[string]string, size) // identifier → first spelling
 	ids := make([]string, 0, size)
 
-	for _, original := range raw {
+	for original := range raw {
 		id, err := canonicalize(original, style)
 		if err != nil {
 			return Inventory{}, err

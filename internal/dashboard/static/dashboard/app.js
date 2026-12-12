@@ -240,10 +240,11 @@ async function loadBuild(buildID, gen) {
   $("timeline-legend").replaceChildren(
     ...["passed", "failed", "error", "expired", "leased", "skipped"].map((k) => badge(k)),
   );
+  const seq = ui.filterSeq;
   const res = await fetchBuildInitial(loader, gen, buildID, testsQuery(0), (st) => {
     ui.status = st;
     renderBuildSummary(st);
-  });
+  }, () => seq === ui.filterSeq);
   if (res.stale) return;
   if (!res.ok) return handleFetchError(res.error, "initial_error");
   const { status: st, timeline, tests } = res.value;
@@ -251,11 +252,13 @@ async function loadBuild(buildID, gen) {
   ui.tlTests = timeline.tests || [];
   ui.tlCursor = timeline.next_cursor ?? null;
   ui.tlPages = 1;
-  ui.tests = tests.tests || [];
-  ui.nextCursor = tests.next_cursor ?? null;
-  ui.testsPages = 1;
   renderTimeline();
-  renderTests();
+  if (tests) {
+    ui.tests = tests.tests || [];
+    ui.nextCursor = tests.next_cursor ?? null;
+    ui.testsPages = 1;
+    renderTests();
+  }
   dispatchPoll({ type: "watch", verdict: st.verdict });
   announce(`Build ${buildID} is ${st.verdict}.`);
 }

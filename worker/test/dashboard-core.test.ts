@@ -120,6 +120,26 @@ describe("dashboard pure core", () => {
     expect(await buildB).toEqual({ stale: true });
   });
 
+  it("keeps the initial timeline when a new filter supersedes the first page", async () => {
+    const status = { verdict: "passed" };
+    const timeline = { tests: [{ test: "a.py", state: "passed" }] };
+    const first = deferred<unknown>();
+    const started = deferred<void>();
+    let current = true;
+    const loader = createGuardedLoader(async (path) => {
+      if (path.includes("state=failed")) {
+        started.resolve();
+        return first.promise;
+      }
+      return path.includes("/tests?") ? timeline : status;
+    });
+    const load = fetchBuildInitial(loader, loader.current(), "b", "state=failed", undefined, () => current);
+    await started.promise;
+    current = false;
+    first.resolve({ tests: [] });
+    expect(await load).toEqual({ stale: false, ok: true, value: { status, timeline, tests: null } });
+  });
+
   it("reloads the same page count along the next_cursor chain, captures newly matching tests, stops early on shrink, and drops stale generations", async () => {
     type Page = { tests: { test_index: number; state: string }[]; next_cursor: number | null };
 

@@ -47,7 +47,8 @@ declare module "*dashboard/core.js" {
     buildID: string,
     testsQS: string,
     onStatus?: (status: T) => void,
-  ): Promise<GuardedResult<{ status: T; timeline: T; tests: T }>>;
+    filterIsCurrent?: () => boolean,
+  ): Promise<GuardedResult<{ status: T; timeline: T; tests: T | null }>>;
 
   export function fetchRefreshedPages<T = unknown>(
     loader: GuardedLoader<{ tests?: T[]; next_cursor?: number | null }>,
