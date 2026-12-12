@@ -17,7 +17,7 @@ the `find`, test command, and `bunpo record` lines from its guide in
 - Artifact and cache actions enabled on your instance (standard on Forgejo and
   Gitea runners). If your instance allows external GitHub Actions URLs, you
   can also replace the install step with
-  `uses: https://github.com/nuggocto/bunpo@v0`.
+  `uses: https://github.com/nuggocto/bunpo@v1`.
 
 ## Static workflow
 
@@ -32,7 +32,7 @@ on:
   pull_request:
 
 env:
-  BUNPO_VERSION: "v0.3.1"
+  BUNPO_VERSION: "v1.0.0"
   BUNPO_TOTAL: "4"
 
 defaults:
@@ -197,7 +197,7 @@ on:
   pull_request:
 
 env:
-  BUNPO_VERSION: "v0.3.1"
+  BUNPO_VERSION: "v1.0.0"
   BUNPO_TOTAL: "4"
 
 defaults:

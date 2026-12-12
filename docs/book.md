@@ -64,7 +64,7 @@ The loop works in the bash 3.2 that macOS ships, which has no `mapfile`.
 ## Development setup
 
 Install Go 1.21 or later. The `toolchain` line in `go.mod` (currently
-`go1.27.4`) makes Go download the exact version on first use. Staticcheck and
+`go1.27.5`) makes Go download the exact version on first use. Staticcheck and
 `govulncheck` are `tool` directives in `go.mod`, so there is nothing else to
 install.
 
@@ -188,7 +188,7 @@ the comment together.
 
 ## Releases
 
-Pushing a tag such as `v0.0.3` runs `.github/workflows/release.yml`:
+Pushing a tag such as `v1.0.0` runs `.github/workflows/release.yml`:
 
 1. It runs the tests, then `scripts/build-release.sh` with `GOTOOLCHAIN` set to
    the exact toolchain in `go.mod`.
@@ -200,16 +200,16 @@ Pushing a tag such as `v0.0.3` runs `.github/workflows/release.yml`:
    builds in a temporary directory first, because a new file in the checkout
    would mark every later binary dirty, and it refuses an output directory that
    is not empty rather than delete anything.
-3. It publishes the binaries and `SHA256SUMS` as a prerelease first, so `@v0`
+3. It publishes the binaries and `SHA256SUMS` as a prerelease first, so `@v1`
    and `releases/latest` never serve an unchecked binary.
 4. It installs the published release through `action.yml` on Linux, macOS
    and Windows, checks that `bunpo version` reports the tag and that
    `bunpo-server` is not on `PATH`, then downloads `bunpo-server-<os>-<arch>`,
    verifies it against `SHA256SUMS`, and runs `scripts/smoke-server.sh`.
 5. Only then does it promote a stable tag out of prerelease and move the major
-   tag, `v0`, to the release, so `uses: nuggocto/bunpo@v0` follows the newest
-   `v0.x.y` that installs everywhere. A prerelease such as `v0.0.3-rc.1` stays
-   a prerelease and leaves `v0` where it is.
+   tag, `v1`, to the release, so `uses: nuggocto/bunpo@v1` follows the newest
+   `v1.x.y` that installs everywhere. Prereleases leave the major tag alone.
+   Existing workflows on `@v0` stay on the last stable 0.x release.
 
 The workflow does not touch the website. After a stable release, update
 `src/data/releases.ts` in the `bunpo-site` repository with the new version and
@@ -322,27 +322,31 @@ failed write leaves the previous file intact. Every member of every format,
 nested entries included, is required: a missing `index` would otherwise read
 as machine 0, and a missing `ms` in a run report would record 0 ms.
 
+Before checking a command's inputs, Bunpō removes any previous output for
+that attempt. A flag syntax error still triggers cleanup if the parsed
+arguments identify the output. Bunpō leaves files alone for help requests, invalid machine indexes and
+errors that leave the output directory or mode ambiguous.
+On persistent runners, start with a fresh artifact directory for each run
+and restore only the timing cache.
+
 - **`split --index N --total M [--speeds S,...]`** reads the test list from standard input,
   one path per line, LF or CRLF. On Windows it reads `\` as a separator. It
   splits with `timings.json` when there is one (scaling target loads by
   `--speeds` or `BUNPO_SPEEDS` when given) and prints machine N's share.
-  As soon as it knows N, before checking any other flag, it deletes machine
-  N's `manifest-N.json` and `report-N.json` from any earlier attempt, and it
-  writes the new manifest only once the whole list is written. A failure
-  anywhere therefore leaves no manifest for `verify` to accept. An empty test list is an error: a
-  discovery command that found nothing would otherwise pass with no tests
-  run. A carriage return counts only as part of CRLF; a lone one stays in the
+  Once it knows the directory and N, it deletes any earlier
+  `manifest-N.json` and `report-N.json`. It writes a new manifest only after
+  writing the whole list. An empty test list is an error because a failed
+  discovery command could otherwise let the build pass without running tests. A carriage return counts only as part of CRLF; a lone one stays in the
   identifier, which then fails the identifier rules.
   The summary gives the predicted load range and average (or predicted finish
   range across speeds when `--speeds` is set) plus the longest file, and warns
   about a dominant file and empty shards.
-- **`plan --total M [--speeds S,...]`** removes any leftover `plan.json` before checking its
-  flags, splits once for every machine (applying `--speeds` or `BUNPO_SPEEDS` when given), and writes the new `plan.json`.
+- **`plan --total M [--speeds S,...]`** removes any leftover `plan.json` once the directory is known, splits once for every machine (applying `--speeds` or `BUNPO_SPEEDS` when given), and writes the new `plan.json`.
   **`split --index N --plan`** then takes machine N's share from the plan
   instead of standard input (passing `--speeds` explicitly with `--plan` exits 2; an inherited `BUNPO_SPEEDS` from a shared workflow `env:` is ignored). Every manifest carries the plan's digest, so
   `verify` works the same either way.
 - **`record --index N REPORT...`** removes any leftover `report-N.json` as
-  soon as it knows N, before any other check. It then reads machine N's test
+  soon as it knows the directory and N. It then reads machine N's test
   reports (see below), scales timed files by the machine's `speed` from
   `manifest-N.json` back to speed-1 baseline units (rounding half-up once per
   file), and writes the new `report-N.json`.
@@ -370,7 +374,7 @@ as machine 0, and a missing `ms` in a run report would record 0 ms.
   Use `--allow-insecure-http` for plain `http://` on private networks outside
   loopback.
 - **`--queue URL --build ID --status [--dir DIR]`** deletes any leftover
-  `report-0.json` before checking its flags, then reads
+  `report-0.json` once it knows the directory and mode, then reads
   `BUNPO_QUEUE_READ_TOKEN` (falling back to `BUNPO_QUEUE_TOKEN`). It prints the
   verdict, counts, failed and unresolved tests, and any `init` conflicts. When
   the build finished with zero unresolved tests and zero conflicts, it writes
@@ -524,8 +528,8 @@ Command-specific tradeoffs keep detection predictable:
   local developer inspecting CI files. Comparing files against each other
   handles those workflows without extra flags, leaving two narrow reused-directory
   windows: a complete stale set from an earlier unmerged run when *every* shard
-  failed before `split`, and single-machine runs where `split`/`--status` did
-  not run. If a single CI workflow runs two sequential `merge` steps into the
+  failed before cleanup, and single-machine runs where `split` or `--status`
+  never reached cleanup. If a single CI workflow runs two sequential `merge` steps into the
   *same* `timings.json`, pass distinct `--run-id` values (such as
   `"$GITHUB_RUN_ID-e2e"`) so the second merge is not skipped as already merged.
 - **Why already-merged runs exit 0 and recover mid-cleanup crashes.** `merge`
@@ -691,6 +695,11 @@ decoder expands no external entities, so a report cannot reach other files.
 
 `split.NewInventory(raw, style)` turns raw identifiers into an `Inventory`.
 `Split` accepts only an `Inventory`, so it never sees unchecked input.
+
+The CLI reads at most 64 MiB of test names and feeds lines directly to the
+same inventory builder. This avoids holding a second list with a string
+header for every line, including repeated names. The capacity estimate is
+capped at the distinct-test limit.
 
 For each raw identifier, in order:
 
@@ -922,8 +931,10 @@ returns every problem it finds, in a fixed order:
 7. A test in the input is assigned to no machine.
 8. A test is assigned but not in the input.
 
-Each list names at most ten tests and counts the rest. No problems means the
-assignment is verified.
+Verification stores one machine index per test and allocates an index list
+only when another assignment appears. It sorts only the names in each
+diagnostic. Each list names at most ten tests and counts the rest. Names
+with control characters are quoted in verification and queue errors.
 
 ## The live queue
 
@@ -988,6 +999,10 @@ deciding from applying:
   `failed` if any test failed; else `unresolved` if any test is unresolved or
   any `init` conflict was recorded; else `passed`.
 
+The dashboard loads the build timeline separately from the filtered test
+list. Changing filters while the initial request is pending discards the
+old filter's response but keeps the timeline, even for a finished build.
+
 ### Client outcomes, process control, and `--status`
 
 `internal/queuerunner` isolates pure sans-I/O state machines (`Machine` and
@@ -999,7 +1014,10 @@ deciding from applying:
   removed when the runner exits.
 - Queue tokens (`BUNPO_QUEUE_TOKEN`, `BUNPO_QUEUE_READ_TOKEN`) are stripped
   from the child environment. Old `--report` files are deleted before each
-  batch.
+  batch. Every report must contain at least one entry. The CLI checks each
+  report before combining results so one complete report cannot hide an
+  empty sibling. A missing, empty or invalid report gives the entire batch
+  an `error` outcome and lets the queue retry it.
 - Heartbeats fire every `lease_ttl / 3`, and each heartbeat request has a
   per-request context timeout of one heartbeat interval so a stalled connection
   is abandoned and retried rather than waiting out the 30 s HTTP client timeout
