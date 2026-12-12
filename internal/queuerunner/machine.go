@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/nuggocto/bunpo/internal/diagnostic"
 	"github.com/nuggocto/bunpo/internal/junit"
 	"github.com/nuggocto/bunpo/internal/manifest"
 	"github.com/nuggocto/bunpo/internal/queue"
@@ -118,7 +119,11 @@ type ExtraFilesError struct {
 }
 
 func (e *ExtraFilesError) Error() string {
-	shown := strings.Join(e.Extra[:min(5, len(e.Extra))], ", ")
+	paths := make([]string, min(5, len(e.Extra)))
+	for i := range paths {
+		paths[i] = diagnostic.Path(e.Extra[i])
+	}
+	shown := strings.Join(paths, ", ")
 	if len(e.Extra) > 5 {
 		shown += fmt.Sprintf(", and %d more", len(e.Extra)-5)
 	}

@@ -133,7 +133,7 @@ bunpo --queue "$BUNPO_QUEUE_URL" --build "$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" --
 | `--max-attempts` | `3` | Maximum attempts per test file (`1` to `10`) |
 | `--max-batch` | `200` | Maximum test files per lease (`1` to `200`) |
 | `--path-prefix` | `""` | Relative directory prepended to every path in the reports (must not contain `::`) |
-| `--report` | *(required in worker mode)* | Report file path written by the command (repeatable) |
+| `--report` | *(required in worker mode)* | Repeat for each required report. A missing, empty or invalid report makes the entire batch retryable. |
 | `--run-id` | `BUNPO_RUN_ID` or CI env (`--status` only) | Identifier for this CI run written into `report-0.json` with `--status` (exit `2` if passed without `--status`) |
 | `--status` | `false` | Print verdict and write `report-0.json` when build finished with no unresolved tests or conflicts |
 | `--total` | `BUNPO_TOTAL` or CI env | Number of parallel machines in worker mode (`1` to `256`) |
@@ -198,7 +198,7 @@ Command rules:
 Run ID caveats:
 
 - **Multiple merges in one CI run:** If a single workflow runs two sequential `bunpo merge` steps into the *same* `timings.json` (for example, unit tests followed by E2E tests sharing one cache), both inherit the same provider run ID and the second `merge` will skip as already merged. Pass distinct `--run-id` values (such as `"$GITHUB_RUN_ID-unit"` and `"$GITHUB_RUN_ID-e2e"`) or use separate caches.
-- **Residual windows without environment checks in `verify`/`merge`:** Because `verify` and `merge` check agreement across files rather than comparing against the current CI environment, two narrow reused-directory cases remain outside run-ID detection: (1) every shard failed before `split` so a complete stale set from an earlier *unmerged* failed run survives untouched, and (2) single-machine runs (`machines == 1`, including `--queue --status` if `--status` did not run to clear `report-0.json`). Clean `.bunpo/` between runs on persistent self-hosted runners if your workflow can reach `verify` or `merge` when zero shards ran `split`.
+- **Reusing a working directory.** `verify` and `merge` check agreement across files. A complete set from an earlier run can still agree if no shard reached cleanup. The commands that write plans, manifests and reports clear old output even on flag errors when they can identify it safely. Help and ambiguous output paths leave files alone. On persistent runners, use a fresh directory per run and restore only `timings.json`.
 
 On CI systems without built-in parallel index environment variables, set `BUNPO_INDEX` and `BUNPO_TOTAL` in the job environment (or set `BUNPO_TOTAL` at the workflow's top-level `env:` so an upfront `bunpo plan` job and the matrix jobs share it). Complete tested workflow guides live in [docs/ci/](ci/):
 

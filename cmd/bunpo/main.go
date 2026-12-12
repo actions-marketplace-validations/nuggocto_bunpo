@@ -9,6 +9,10 @@ import (
 	"io"
 	"os"
 	"runtime/debug"
+	"strconv"
+	"strings"
+
+	"github.com/nuggocto/bunpo/internal/ci"
 )
 
 const usage = `usage: bunpo <command> [flags]
@@ -137,6 +141,48 @@ func newFlags(name, synopsis string, con *console) *flags {
 	}
 
 	return &flags{fs, con}
+}
+
+// decimal accepts the same syntax as the corresponding CI variable. flag.Int
+// would interpret a zero-padded machine number as octal.
+func (fs *flags) decimal(name, usage string) *int {
+	var value int
+	fs.Func(name, usage, func(raw string) error {
+		if !ci.IsPlainDecimal(raw) {
+			return errors.New("expected decimal digits without a sign or leading zero")
+		}
+		n, err := strconv.Atoi(raw)
+		if err != nil {
+			return err
+		}
+		value = n
+		return nil
+	})
+	return &value
+}
+
+// canClean guards cleanup after a syntax error. Parse stops at the bad
+// flag, so the remaining arguments can still change which files we own.
+// Include the failing flag itself, even if it consumed a separate value.
+func (fs *flags) canClean(args []string, err error) bool {
+	if err == nil {
+		return true
+	}
+	if errors.Is(err, flag.ErrHelp) {
+		return false
+	}
+	consumed := len(args) - fs.NArg()
+	if consumed >= 2 && (args[consumed-2] == "--index" || args[consumed-2] == "-index") {
+		return false
+	}
+	for _, arg := range args[max(0, consumed-1):] {
+		key, _, _ := strings.Cut(arg, "=")
+		switch key {
+		case "--dir", "-dir", "--index", "-index", "--status", "-status":
+			return false
+		}
+	}
+	return true
 }
 
 // parse parses args. The flag package prints its own error, so a mistake

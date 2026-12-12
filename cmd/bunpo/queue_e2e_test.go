@@ -74,6 +74,17 @@ func TestQueueHelperProcess(t *testing.T) {
 	switch mode {
 	case "pass":
 		writeJUnit()
+	case "empty-second-report":
+		first := os.Getenv("BUNPO_E2E_REPORT")
+		second := []byte{}
+		marker := filepath.Join(os.Getenv("BUNPO_E2E_MARKER_DIR"), "retried")
+		if _, err := os.Stat(marker); err == nil {
+			second = []byte("a.py 2\n")
+		}
+		writeMarker("retried")
+		if os.WriteFile(first, []byte("a.py 1\n"), 0o600) != nil || os.WriteFile(first+".2", second, 0o600) != nil {
+			os.Exit(97)
+		}
 	case "pass-slow":
 		time.Sleep(180 * time.Millisecond)
 		writeJUnit()
@@ -123,6 +134,42 @@ func startQueueWorker(t *testing.T, url, build, idx, dir, rep, ttl, list string,
 		"--dir", dir, "--report", rep, "--lease-ttl", ttl, "--max-batch", "1",
 		"--", self, "-test.run=^TestQueueHelperProcess$",
 	)
+}
+
+func TestQueueRetriesEmptySecondReport(t *testing.T) {
+	h, err := queueapi.NewHandler(queueapi.HandlerConfig{WriteToken: e2eWriteTok, ReadToken: e2eReadTok, Limits: queue.DefaultLimits()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(h)
+	t.Cleanup(srv.Close)
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	rep := filepath.Join(dir, "report")
+	p := startQueueProcess(t, "a.py\n", []string{
+		"BUNPO_QUEUE_TOKEN=" + e2eWriteTok, "BUNPO_E2E_REPORT=" + rep,
+		"BUNPO_E2E_HELPER=empty-second-report", "BUNPO_E2E_MARKER_DIR=" + dir,
+	}, "--queue", srv.URL, "--build", "retry", "--total", "1", "--dir", dir,
+		"--format", "lines", "--report", rep, "--report", rep+".2", "--max-attempts", "2",
+		"--", self, "-test.run=^TestQueueHelperProcess$")
+	if code := p.wait(t); code != 0 {
+		t.Fatalf("worker exited %d: %s", code, p.stderr.String())
+	}
+	rc, err := queueapi.NewClient(queueapi.ClientConfig{BaseURL: srv.URL, Token: e2eReadTok, HTTPClient: srv.Client()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	page, err := rc.ListTests(t.Context(), "retry", queue.ListTestsCommand{Limit: 1})
+	if err != nil || len(page.Tests) != 1 {
+		t.Fatalf("list tests: %+v %v", page, err)
+	}
+	got := page.Tests[0].Attempts
+	if len(got) != 2 || got[0].Status != queue.AttemptError || got[1].Status != queue.AttemptPassed || got[1].DurationMS != 3 {
+		t.Fatalf("want error followed by a 3 ms pass, got %+v", got)
+	}
 }
 
 func TestQueueE2EKillBeforeAndAfterExec(t *testing.T) {

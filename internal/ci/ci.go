@@ -363,7 +363,7 @@ func readEnvInt(name, raw string, lo, hi int) EnvVar {
 		return EnvVar{Name: name}
 	}
 
-	if !isPlainDecimal(raw) {
+	if !IsPlainDecimal(raw) {
 		return EnvVar{
 			Name: name,
 			Raw:  raw,
@@ -390,9 +390,9 @@ func readEnvInt(name, raw string, lo, hi int) EnvVar {
 	}
 }
 
-// isPlainDecimal reports whether raw consists solely of decimal digits with no
+// IsPlainDecimal reports whether raw consists solely of decimal digits with no
 // sign, whitespace, or leading zero ("0" itself is valid).
-func isPlainDecimal(raw string) bool {
+func IsPlainDecimal(raw string) bool {
 	if raw == "" || (len(raw) > 1 && raw[0] == '0') {
 		return false
 	}

@@ -39,13 +39,13 @@ workflow:
 In GitHub Actions, one step installs Bunpō:
 
 ```yaml
-- uses: nuggocto/bunpo@v0
+- uses: nuggocto/bunpo@v1
 ```
 
 On Linux and macOS, install with one line:
 
 ```sh
-curl -fsSL https://bunpo.org/install.sh | sh
+script=$(curl -fsSL https://bunpo.org/install.sh) && sh -c "$script"
 ```
 
 See [bunpo.org/install](https://bunpo.org/install) for Windows, pinned versions,

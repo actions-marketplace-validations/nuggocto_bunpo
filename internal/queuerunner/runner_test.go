@@ -27,6 +27,13 @@ import (
 
 func ratMS(ms int64) *big.Rat { return big.NewRat(ms, 1000) }
 
+func TestExtraFilesErrorQuotesControls(t *testing.T) {
+	err := &ExtraFilesError{Extra: []string{"a\t.py", "b.py"}}
+	if got := err.Error(); !strings.Contains(got, `"a\t.py", b.py`) {
+		t.Errorf("unexpected filenames in %q", got)
+	}
+}
+
 func TestMapOutcomesAllRows(t *testing.T) {
 	type wantOutcome struct {
 		outcome queue.Outcome

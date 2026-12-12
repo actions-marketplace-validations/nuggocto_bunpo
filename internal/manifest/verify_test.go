@@ -153,6 +153,30 @@ func TestVerify(t *testing.T) {
 	}
 }
 
+func TestVerifyQuotesControls(t *testing.T) {
+	msg := strings.Join(manifest.Verify([]manifest.Manifest{
+		m(0, 2, digestA, "extra\t.py", "both\t.py"),
+		m(1, 2, digestA, "both\t.py"),
+	}, []string{"missing\t.py", "both\t.py"}), "\n")
+	if strings.Contains(msg, "\t") || strings.Count(msg, `\t`) != 3 {
+		t.Fatalf("unescaped or missing names: %q", msg)
+	}
+}
+
+func BenchmarkVerify(b *testing.B) {
+	input := make([]string, 50_000)
+	for i := range input {
+		input[i] = fmt.Sprintf("tests/%05d.py", i)
+	}
+	manifests := []manifest.Manifest{m(0, 1, digestA, input...)}
+	b.ReportAllocs()
+	for b.Loop() {
+		if problems := manifest.Verify(manifests, input); len(problems) != 0 {
+			b.Fatal(problems)
+		}
+	}
+}
+
 func TestVerifyCapsLongLists(t *testing.T) {
 	var input []string
 	for i := range 25 {

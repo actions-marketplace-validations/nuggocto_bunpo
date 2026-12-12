@@ -63,7 +63,7 @@ SERVER_PID=$!
 
 ready=0
 for _ in $(seq 1 60); do
-  if curl -fsS "${BASE_URL}/healthz" 2>/dev/null | grep -q '{"ok":true}'; then
+  if health=$(curl -fsS "${BASE_URL}/healthz" 2>/dev/null) && grep -q '{"ok":true}' <<<"$health"; then
     ready=1
     break
   fi
@@ -85,13 +85,13 @@ for p in "/" "/builds/release-1.2.3" "/builds/app.js" "/dashboard/app.js" "/dash
   HDR=$(curl -fsSI "${BASE_URL}${p}" | tr -d '\r')
   CSP_LINES=$(echo "$HDR" | grep -ic "^content-security-policy:" || true)
   test "$CSP_LINES" -eq 1
-  echo "$HDR" | grep -qi "^content-security-policy: default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'$"
-  echo "$HDR" | grep -qi "^x-content-type-options: nosniff$"
-  echo "$HDR" | grep -qi "^referrer-policy: no-referrer$"
+  grep -qi "^content-security-policy: default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'$" <<<"$HDR"
+  grep -qi "^x-content-type-options: nosniff$" <<<"$HDR"
+  grep -qi "^referrer-policy: no-referrer$" <<<"$HDR"
   if [[ "$p" == /dashboard/* ]]; then
-    echo "$HDR" | grep -qi "^cache-control: public, max-age=300$"
+    grep -qi "^cache-control: public, max-age=300$" <<<"$HDR"
   else
-    echo "$HDR" | grep -qi "^cache-control: no-cache$"
+    grep -qi "^cache-control: no-cache$" <<<"$HDR"
   fi
 done
 for bad in "/dashboard/" "/dashboard/%2e%2e/%2e%2e/dashboard.go" "/%2e%2e/dashboard.go" "/_headers" "/builds/a..b" "/unknown-route"; do

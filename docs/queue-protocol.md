@@ -575,7 +575,7 @@ Let `exit` be the test command's exit status. "Signaled" means the process did n
 Additional client rules:
 
 - Delete every `--report` file before running the command so a prior batch's report can never stand in.
-- Missing, empty, or invalid report file: report every file in the lease as `error` and keep looping.
+- Check each `--report` before combining results. If any report is missing, invalid or contains no test entries, report every file in the lease as `error` and keep looping.
 - Report mentions a file outside the lease: report every file in the lease as `error`, print the same diagnostic as `bunpo record`, and exit `1`.
 - Heartbeat runs at `lease_ttl_ms / 3`. On `SIGINT`/`SIGTERM` or when `heartbeat` returns `held: false`, signal the child process group on Unix (`SIGTERM`, then `SIGKILL` after 5 s; process kill only on Windows). On `SIGINT`/`SIGTERM`, stop heartbeats and report nothing. On lost lease, discard the run and loop to `lease`.
 - On `wait`, sleep `retry_after_ms` plus up to 25% random jitter and ask again.

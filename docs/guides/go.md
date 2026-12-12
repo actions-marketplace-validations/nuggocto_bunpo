@@ -114,7 +114,7 @@ jobs:
       - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
-      - uses: nuggocto/bunpo@v0
+      - uses: nuggocto/bunpo@v1
       - uses: actions/cache/restore@v6
         with:
           path: .bunpo/timings.json
@@ -159,7 +159,7 @@ jobs:
         with:
           go-version-file: go.mod
           cache: false
-      - uses: nuggocto/bunpo@v0
+      - uses: nuggocto/bunpo@v1
       - uses: actions/cache/restore@v6
         with:
           path: .bunpo/timings.json
@@ -203,7 +203,7 @@ jobs:
 
 Change `machine: [0, 1, 2, 3]` to use more or fewer machines. The actions are
 shown by tag; if you pin `nuggocto/bunpo` to a commit SHA, also pass
-`with: version: v0.3.1` (matching that commit's tag) so the installed binary is
+`with: version: v1.0.0` (matching that commit's tag) so the installed binary is
 pinned too.
 
 ## Common setups
@@ -313,7 +313,7 @@ jobs:
       - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
-      - uses: nuggocto/bunpo@v0
+      - uses: nuggocto/bunpo@v1
       - uses: actions/cache/restore@v6
         with:
           path: .bunpo/timings.json
@@ -336,7 +336,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - uses: nuggocto/bunpo@v0
+      - uses: nuggocto/bunpo@v1
       - uses: actions/cache/restore@v6
         with:
           path: .bunpo/timings.json

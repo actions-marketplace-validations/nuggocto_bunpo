@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/nuggocto/bunpo/internal/ci"
+	"github.com/nuggocto/bunpo/internal/diagnostic"
 	"github.com/nuggocto/bunpo/internal/junit"
 	"github.com/nuggocto/bunpo/internal/manifest"
 	"github.com/nuggocto/bunpo/internal/queue"
@@ -68,8 +69,8 @@ func cmdQueue(queueURL string, args []string, stdin io.Reader, stdout io.Writer,
 	buildID := fs.String("build", "", "build identifier (required)")
 	statusMode := fs.Bool("status", false, "print build verdict and write report-0.json when resolved")
 	runIDFlag := fs.String("run-id", "", "identifier for this CI run with --status (from BUNPO_RUN_ID or CI env if unset)")
-	indexFlag := fs.Int("index", 0, "optional machine index metadata, 0 to 255 (from BUNPO_INDEX or CI env if unset)")
-	totalFlag := fs.Int("total", 0, "number of parallel machines in worker mode (from BUNPO_TOTAL or CI env if unset)")
+	indexFlag := fs.decimal("index", "optional machine index metadata, 0 to 255 (from BUNPO_INDEX or CI env if unset)")
+	totalFlag := fs.decimal("total", "number of parallel machines in worker mode (from BUNPO_TOTAL or CI env if unset)")
 	var reportPaths stringList
 	fs.Var(&reportPaths, "report", "test report path written by the command (repeatable, required in worker mode)")
 	format := fs.String("format", "junit", `"junit" for JUnit XML, or "lines" for two-column timings`)
@@ -82,8 +83,9 @@ func cmdQueue(queueURL string, args []string, stdin io.Reader, stdout io.Writer,
 	maxBatch := fs.Int("max-batch", queue.DefaultMaxBatch, "maximum tests per lease (1 to 200)")
 	allowInsecure := fs.Bool("allow-insecure-http", false, "allow plain http:// outside loopback (for private networks)")
 
-	if err := fs.parse(args); err != nil {
-		return err
+	parseErr := fs.parse(args)
+	if !fs.canClean(args, parseErr) {
+		return parseErr
 	}
 
 	// Remove any leftover report-0.json before the checks below, so a failed
@@ -92,6 +94,10 @@ func cmdQueue(queueURL string, args []string, stdin io.Reader, stdout io.Writer,
 		if err := removeStale(*dir, reportName(0)); err != nil {
 			return err
 		}
+	}
+
+	if parseErr != nil {
+		return parseErr
 	}
 
 	if queueURL == "" {
@@ -292,11 +298,12 @@ func cmdQueue(queueURL string, args []string, stdin io.Reader, stdout io.Writer,
 	}
 
 	opts := reportOptions{
-		format:     *format,
-		src:        src,
-		caseFrom:   *caseFrom,
-		prefix:     *prefix,
-		splitFiles: splitFileSet(ids),
+		requireEntries: true,
+		format:         *format,
+		src:            src,
+		caseFrom:       *caseFrom,
+		prefix:         *prefix,
+		splitFiles:     splitFileSet(ids),
 	}
 	verdict, err := queuerunner.Run(ctx, queuerunner.RunConfig{
 		Client:       client,
@@ -388,7 +395,7 @@ func runQueueStatus(ctx context.Context, client *queueapi.Client, buildID, dir s
 		st.BuildID, st.Verdict, st.Counts.Passed, st.Counts.Skipped, st.Counts.Failed, st.Counts.Unresolved, st.Counts.Pending, st.Counts.Leased)
 
 	for _, c := range st.Conflicts {
-		con.warn("init conflict from runner %s: %s", safePath(c.RunnerID), safePath(c.Reason))
+		con.warn("init conflict from runner %s: %s", diagnostic.Path(c.RunnerID), diagnostic.Path(c.Reason))
 	}
 
 	if st.ConflictsTruncated {
@@ -396,7 +403,7 @@ func runQueueStatus(ctx context.Context, client *queueapi.Client, buildID, dir s
 	}
 
 	for _, p := range st.Problems {
-		con.warn("%s: %s (attempts: %d)", p.State, safePath(p.Test), p.Generation)
+		con.warn("%s: %s (attempts: %d)", p.State, diagnostic.Path(p.Test), p.Generation)
 	}
 
 	if line := stderrFlakyLine(res.Flaky); line != "" {

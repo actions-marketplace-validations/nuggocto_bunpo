@@ -100,7 +100,7 @@ export function createGuardedLoader(fetchJSON) {
   };
 }
 
-export async function fetchBuildInitial(loader, gen, buildID, testsQS, onStatus) {
+export async function fetchBuildInitial(loader, gen, buildID, testsQS, onStatus, filterIsCurrent = () => true) {
   const enc = encodeURIComponent(buildID);
   const st = await loader.fetch(`/api/v1/builds/${enc}`, gen);
   if (st.stale || !st.ok) return st;
@@ -111,6 +111,11 @@ export async function fetchBuildInitial(loader, gen, buildID, testsQS, onStatus)
   ]);
   if (tl.stale || tests.stale || !loader.isCurrent(gen)) return { stale: true };
   if (!tl.ok) return tl;
+  // A filter click starts its own request. Keep the unfiltered timeline
+  // but discard both results and errors for the superseded filter.
+  if (!filterIsCurrent()) {
+    return { stale: false, ok: true, value: { status: st.value, timeline: tl.value, tests: null } };
+  }
   if (!tests.ok) return tests;
   return { stale: false, ok: true, value: { status: st.value, timeline: tl.value, tests: tests.value } };
 }

@@ -11,8 +11,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"unicode"
 
+	"github.com/nuggocto/bunpo/internal/diagnostic"
 	"github.com/nuggocto/bunpo/internal/split"
 	"github.com/nuggocto/bunpo/internal/timing"
 )
@@ -124,10 +124,8 @@ func removeFile(root *os.Root, name string) error {
 	return err
 }
 
-// removeStale deletes the named outputs of an earlier attempt from dir. Each
-// command calls it before any check that can fail, so a failed call never
-// leaves an older file for verify or merge to take as this attempt's. A
-// missing dir holds nothing stale and is not created.
+// removeStale deletes the named outputs once the caller knows which files
+// belong to this attempt. A missing directory needs no cleanup.
 func removeStale(dir string, names ...string) error {
 	root, err := os.OpenRoot(dir)
 	if errors.Is(err, fs.ErrNotExist) {
@@ -167,12 +165,12 @@ func readTimings(root *os.Root) (timing.File, bool, error) {
 // an error: a discovery command that found nothing would otherwise pass with
 // no tests run.
 func readInventory(r io.Reader) (split.Inventory, error) {
-	raw, err := readList(r)
+	data, err := readBounded(r, maxListBytes)
 	if err != nil {
-		return split.Inventory{}, err
+		return split.Inventory{}, fmt.Errorf("test list: %w", err)
 	}
 
-	inv, err := split.NewInventory(raw, pathStyle())
+	inv, err := split.InventoryFromLines(string(data), pathStyle())
 	if err != nil {
 		return split.Inventory{}, err
 	}
@@ -182,29 +180,6 @@ func readInventory(r io.Reader) (split.Inventory, error) {
 	}
 
 	return inv, nil
-}
-
-// readList reads one identifier per line, LF or CRLF, skipping blank lines.
-func readList(r io.Reader) ([]string, error) {
-	data, err := readBounded(r, maxListBytes)
-	if err != nil {
-		return nil, fmt.Errorf("test list: %w", err)
-	}
-
-	var ids []string
-	for line := range strings.Lines(string(data)) {
-		// A carriage return is stripped only as part of CRLF; anywhere else
-		// it stays, and the identifier rules reject it.
-		if trimmed, ok := strings.CutSuffix(line, "\n"); ok {
-			line = strings.TrimSuffix(trimmed, "\r")
-		}
-
-		if line != "" {
-			ids = append(ids, line)
-		}
-	}
-
-	return ids, nil
 }
 
 // indexedFiles returns the indexes of files named <prefix><index>.json, in
@@ -267,25 +242,12 @@ func plural(n int, one, many string) string {
 	return many
 }
 
-// safePath returns s unchanged unless it contains a Unicode control character,
-// in which case it quotes s so paths cannot inject ANSI escapes or break
-// single-line logs and tables.
-func safePath(s string) string {
-	for _, r := range s {
-		if unicode.IsControl(r) {
-			return strconv.Quote(s)
-		}
-	}
-
-	return s
-}
-
 // sample lists the first n items and counts the rest.
 func sample(items []string, n int) string {
 	k := min(n, len(items))
 	parts := make([]string, k)
 	for i := range k {
-		parts[i] = safePath(items[i])
+		parts[i] = diagnostic.Path(items[i])
 	}
 
 	shown := strings.Join(parts, ", ")
