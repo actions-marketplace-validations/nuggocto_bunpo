@@ -3,6 +3,18 @@
 All notable changes to Bunpō are recorded here. Release binaries and checksums
 start at `v0.0.3` on [GitHub Releases](https://github.com/nuggocto/bunpo/releases).
 
+## [v1.0.3] - 2026-12-16
+
+### Upgrading from v1.0.2
+
+- No migration is needed. CLI flags, timing caches, manifests, plans, run reports and the queue protocol remain compatible.
+
+### Changed
+
+- Share report options and validation between `bunpo record` and `bunpo --queue`. Simplify how the CLI resolves machine settings from CI.
+- Use the same atomic file writer for CLI output and queue batches.
+- Consolidate lease checks and report replay in both queue servers. Reuse the queue command types when encoding HTTP requests.
+
 ## [v1.0.2] - 2026-12-16
 
 ### Upgrading from v1.0.1
@@ -328,6 +340,7 @@ First release with cross-compiled binaries, checksums, GitHub Action, runner gui
 - Table-driven tests, 2,000-seed property tests, a brute-force optimal solver oracle verifying the 4/3 makespan bound, fuzzing for timing decoding, and a 50,000-test benchmark.
 - Go 1.27 module with pinned `staticcheck` and `govulncheck` tools, GitHub Actions CI, and developer guide (`docs/book.md`).
 
+[v1.0.3]: https://github.com/nuggocto/bunpo/compare/v1.0.2...v1.0.3
 [v1.0.2]: https://github.com/nuggocto/bunpo/compare/v1.0.1...v1.0.2
 [v1.0.1]: https://github.com/nuggocto/bunpo/compare/v1.0.0...v1.0.1
 [v1.0.0]: https://github.com/nuggocto/bunpo/compare/v0.3.1...v1.0.0

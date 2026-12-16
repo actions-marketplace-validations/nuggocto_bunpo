@@ -27,7 +27,7 @@ pipeline {
   agent any
 
   environment {
-    BUNPO_VERSION = 'v1.0.2'
+    BUNPO_VERSION = 'v1.0.3'
     BUNPO_TOTAL = '4'
     // Optional: path or URL where your Jenkins agents keep timings.json.
     BUNPO_TIMINGS_CACHE = '/var/cache/bunpo/my-repo-timings.json'
