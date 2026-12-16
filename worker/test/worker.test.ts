@@ -1091,6 +1091,53 @@ describe("Cloudflare Worker auth, config, streaming bounds, and Durable Object l
     expect(finalAlarm).toBeNull();
   });
 
+  it("repairs a failed live count update by alarm while the build is idle", async () => {
+    const bid = "live-count-retry";
+    const stub = env.BUILD_DO.get(env.BUILD_DO.idFromName(bid));
+    const start = Date.now();
+    const body = makeInitBody({
+      config: { machines: 1, lease_ttl_ms: 30_000, build_timeout_ms: 300_000, max_attempts: 1, max_batch: 1 },
+      tests: ["a.py", "b.py"],
+      predictions_ms: [200, 100],
+    });
+    await stub.init(bid, body, start);
+    await stub.lease(JSON.stringify({ version: 1, runner_id: "runner-a", machine_index: 0, request_id: "q1" }), start);
+    await runInDurableObject(stub, async (inst: BuildDO) => {
+      const target = inst as unknown as { env: { BUILD_INDEX: unknown } };
+      target.env = {
+        ...target.env,
+        BUILD_INDEX: {
+          idFromName: () => "offline",
+          get: () => ({ upsert: () => Promise.reject(new Error("index offline")) }),
+        },
+      };
+    });
+
+    const now = start + 6_000;
+    const report = await stub.report(
+      JSON.stringify({
+        version: 1,
+        runner_id: "runner-a",
+        lease_id: 1,
+        results: [{ attempt_id: "0.1", test_index: 0, generation: 1, outcome: "failed", timed: false, duration_ms: 0 }],
+      }),
+      now,
+    );
+    expect(report.status).toBe(200);
+    const alarm = () => runInDurableObject(stub, async (_inst, state) => state.storage.getAlarm());
+    const retry = now + INDEX_RETRY_INTERVAL_MS;
+    await expect.poll(alarm).toBe(retry);
+
+    // Wake with the real index binding and no further client requests.
+    await evictDurableObject(stub);
+    await stub.runAlarmAt(retry);
+    const list = await req("GET", "/api/v1/builds", READ_TOKEN);
+    expect(list.json["builds"]).toContainEqual(
+      expect.objectContaining({ build_id: bid, verdict: "running", failed_count: 1 }),
+    );
+    expect(await alarm()).toBe(start + 300_000);
+  });
+
   it("syncs live failed and unresolved counts to BuildIndex throttled to 5 s and never skips final sync", async () => {
     const bid = "live-counts-throttle";
     const stub = env.BUILD_DO.get(env.BUILD_DO.idFromName(bid));

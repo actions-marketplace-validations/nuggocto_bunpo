@@ -412,10 +412,10 @@ and restore only the timing cache.
   running, `BuildDO` also syncs changed `failed` and `unresolved` counts to
   `BuildIndex` at most once every 5 s per build; verdict changes, init
   conflicts, and final terminal states always sync immediately without
-  throttling. If a `BuildIndex`
-  update fails, `BuildDO` retries by alarm with exponential backoff (60 s up to
-  1 h, capped at 8 retries, never past `build_deadline` or the 7-day deletion
-  alarm) so idle builds converge without a client request. `MAX_TESTS`
+  throttling. If an index update fails, including a background count update,
+  `BuildDO` sets a retry alarm so idle builds recover without a client request.
+  Delays double from 60 s to 1 h. Retries stop after 8 attempts and never
+  run past `build_deadline` or the 7-day deletion alarm. `MAX_TESTS`
   defaults to 5,000 and goes up to 20,000, which worked on a real Cloudflare
   Free-plan account (replaying existing builds always uses the 20,000 protocol
   limit; see
@@ -436,9 +436,11 @@ and restore only the timing cache.
   loaded pages from cursor 0 along each list's `next_cursor` chain (stopping
   early when `next_cursor` is null), tracks the last status timestamp for which
   both lists succeeded, and keeps retrying with backoff until details catch up
-  even if the build already reached a terminal verdict. A first load that
-  fails with a network error, `429` or `5xx` retries with the same backoff
-  (stopping after 5 failures in a row) instead of waiting for a manual Refresh. It accepts only
+  even if the build already reached a terminal verdict. The last poll reloads
+  both lists even when the final report shares a timestamp with the previous
+  status. On initial load and while polling, the dashboard retries network
+  errors, unreadable JSON, `429`, and `5xx` with the same backoff. It stops
+  after 5 consecutive failures until a manual refresh. It accepts only
   `BUNPO_QUEUE_READ_TOKEN` stored in `sessionStorage` (reporting an error if
   storage is blocked), sets a strict CSP (`default-src 'none'`), and polls a
   running build at most every 10 s while the tab is visible (360 requests/hour

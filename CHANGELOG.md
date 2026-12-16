@@ -3,6 +3,19 @@
 All notable changes to Bunpō are recorded here. Release binaries and checksums
 start at `v0.0.3` on [GitHub Releases](https://github.com/nuggocto/bunpo/releases).
 
+## [v1.0.1] - 2026-12-16
+
+### Upgrading from v1.0.0
+
+- No changes to CLI flags, timing caches, manifests, plans, run reports or the queue protocol.
+- Upgrade `bunpo-server` or redeploy the Cloudflare Worker to pick up the dashboard fixes.
+
+### Fixed
+
+- Retry unreadable dashboard responses instead of stopping polling or clearing test details.
+- Refresh the timeline and test list when a build finishes, even if the final report shares a timestamp with the previous status.
+- Retry failed background updates to the Cloudflare recent-builds list even when the build receives no further requests.
+
 ## [v1.0.0] - 2026-12-12
 
 ### Upgrading from v0.3.1
@@ -301,6 +314,7 @@ First release with cross-compiled binaries, checksums, GitHub Action, runner gui
 - Table-driven tests, 2,000-seed property tests, a brute-force optimal solver oracle verifying the 4/3 makespan bound, fuzzing for timing decoding, and a 50,000-test benchmark.
 - Go 1.27 module with pinned `staticcheck` and `govulncheck` tools, GitHub Actions CI, and developer guide (`docs/book.md`).
 
+[v1.0.1]: https://github.com/nuggocto/bunpo/compare/v1.0.0...v1.0.1
 [v1.0.0]: https://github.com/nuggocto/bunpo/compare/v0.3.1...v1.0.0
 [v0.3.1]: https://github.com/nuggocto/bunpo/compare/v0.3.0...v0.3.1
 [v0.3.0]: https://github.com/nuggocto/bunpo/compare/v0.2.2...v0.3.0
