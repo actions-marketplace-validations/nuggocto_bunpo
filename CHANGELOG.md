@@ -3,6 +3,20 @@
 All notable changes to Bunpō are recorded here. Release binaries and checksums
 start at `v0.0.3` on [GitHub Releases](https://github.com/nuggocto/bunpo/releases).
 
+## [v1.0.2] - 2026-12-16
+
+### Upgrading from v1.0.1
+
+- CLI flags, timing caches, manifests, plans, run reports and the queue protocol remain compatible.
+- Upgrade `bunpo-server` or redeploy the Cloudflare Worker to speed up scheduling with `--max-batch 1`.
+
+### Performance
+
+- Read timing caches and run reports with fewer allocations. Compute medians only for tests in the current inventory.
+- Speed up splits on equal-speed machines, especially when there is no timing history. Test assignments stay the same.
+- Reuse the manifest's sorted test list when recording results. Sort only unexpected names for diagnostics.
+- Track the next unleased test in both queue servers so single-test leases skip repeated scans of the full inventory.
+
 ## [v1.0.1] - 2026-12-16
 
 ### Upgrading from v1.0.0
@@ -314,6 +328,7 @@ First release with cross-compiled binaries, checksums, GitHub Action, runner gui
 - Table-driven tests, 2,000-seed property tests, a brute-force optimal solver oracle verifying the 4/3 makespan bound, fuzzing for timing decoding, and a 50,000-test benchmark.
 - Go 1.27 module with pinned `staticcheck` and `govulncheck` tools, GitHub Actions CI, and developer guide (`docs/book.md`).
 
+[v1.0.2]: https://github.com/nuggocto/bunpo/compare/v1.0.1...v1.0.2
 [v1.0.1]: https://github.com/nuggocto/bunpo/compare/v1.0.0...v1.0.1
 [v1.0.0]: https://github.com/nuggocto/bunpo/compare/v0.3.1...v1.0.0
 [v0.3.1]: https://github.com/nuggocto/bunpo/compare/v0.3.0...v0.3.1
