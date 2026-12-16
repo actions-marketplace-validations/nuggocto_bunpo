@@ -32,10 +32,47 @@ var fileSources = map[string]junit.Source{
 type reportOptions struct {
 	requireEntries bool
 	format         string
-	src            junit.Source
+	fileFrom       string
 	caseFrom       string
 	prefix         string
 	splitFiles     map[string]bool
+}
+
+func (fs *flags) reportFlags(formatUsage string) *reportOptions {
+	opts := new(reportOptions)
+	fs.StringVar(&opts.format, "format", "junit", formatUsage)
+	fs.StringVar(&opts.fileFrom, "file-from", "file", `where JUnit reports keep each test's file: "file", "classname" or "suite"`)
+	fs.StringVar(&opts.caseFrom, "case-from", "", `match JUnit test cases in split files as file::name ("name" only, requires --format junit)`)
+	fs.StringVar(&opts.prefix, "path-prefix", "", "directory to put before every path in the reports")
+	return opts
+}
+
+func (opts reportOptions) validateFormat(fs *flags) error {
+	_, ok := fileSources[opts.fileFrom]
+	switch {
+	case opts.format != "junit" && opts.format != "lines":
+		return fs.fail(`--format must be "junit" or "lines"`)
+	case !ok:
+		return fs.fail(`--file-from must be "file", "classname" or "suite"`)
+	case opts.caseFrom != "" && opts.caseFrom != "name":
+		return fs.fail(`--case-from must be "name"`)
+	case opts.caseFrom != "" && opts.format != "junit":
+		return fs.fail(`--case-from can only be used with --format junit`)
+	}
+	return nil
+}
+
+func (opts reportOptions) validatePrefix(fs *flags) error {
+	if opts.prefix == "" {
+		return nil
+	}
+	if _, _, isCase := split.SplitCaseID(opts.prefix); isCase {
+		return fs.fail(`invalid --path-prefix: must not contain "::"`)
+	}
+	if _, err := split.Canonical(opts.prefix, pathStyle()); err != nil {
+		return fs.fail("invalid --path-prefix: %v", err)
+	}
+	return nil
 }
 
 func splitFileSet(ids []string) map[string]bool {
@@ -55,10 +92,7 @@ func cmdRecord(args []string, _ io.Reader, _ io.Writer, con *console, getenv fun
 	fs := newFlags("record", "record [--index N] [--dir DIR] [--format junit|lines] [--file-from file|classname|suite] [--case-from name] [--path-prefix DIR] [REPORT...]", con)
 	dir := fs.String("dir", defaultDir, "directory for Bunpō's files")
 	indexFlag := fs.decimal("index", "this machine's index, as given to split (from BUNPO_INDEX or CI env if unset)")
-	format := fs.String("format", "junit", `"junit" for JUnit XML, or "lines" for a path and milliseconds per line`)
-	fileFrom := fs.String("file-from", "file", `where JUnit reports keep each test's file: "file", "classname" or "suite"`)
-	caseFrom := fs.String("case-from", "", `match JUnit test cases in split files as file::name ("name" only, requires --format junit)`)
-	prefix := fs.String("path-prefix", "", "directory to put before every path in the reports")
+	opts := fs.reportFlags(`"junit" for JUnit XML, or "lines" for a path and milliseconds per line`)
 
 	parseErr := fs.parse(args)
 	if !fs.canClean(args, parseErr) {
@@ -68,8 +102,8 @@ func cmdRecord(args []string, _ io.Reader, _ io.Writer, con *console, getenv fun
 	visited := visitedFlags(fs.FlagSet)
 	env := ci.Detect(getenv, split.MaxMachines)
 
-	idx, err := resolveIndex(visited["index"], *indexFlag, env, true, split.MaxMachines)
-	if err == nil && idx.set {
+	idx, err := resolveIndex(visited["index"], *indexFlag, env, split.MaxMachines)
+	if err == nil && idx.isSet() {
 		if err := removeStale(*dir, reportName(idx.value)); err != nil {
 			return err
 		}
@@ -80,33 +114,15 @@ func cmdRecord(args []string, _ io.Reader, _ io.Writer, con *console, getenv fun
 	if err != nil {
 		return fs.fail("%v", err)
 	}
-	if !idx.set {
+	if !idx.isSet() {
 		return fs.fail("--index is required; %s", missingFlagHint("record", env.Recognized))
 	}
 
-	src, ok := fileSources[*fileFrom]
-
-	switch {
-	case *format != "junit" && *format != "lines":
-		return fs.fail(`--format must be "junit" or "lines"`)
-
-	case !ok:
-		return fs.fail(`--file-from must be "file", "classname" or "suite"`)
-
-	case *caseFrom != "" && *caseFrom != "name":
-		return fs.fail(`--case-from must be "name"`)
-
-	case *caseFrom != "" && *format != "junit":
-		return fs.fail(`--case-from can only be used with --format junit`)
+	if err := opts.validateFormat(fs); err != nil {
+		return err
 	}
-
-	if *prefix != "" {
-		if _, _, isCase := split.SplitCaseID(*prefix); isCase {
-			return fs.fail(`invalid --path-prefix: must not contain "::"`)
-		}
-		if _, err := split.Canonical(*prefix, pathStyle()); err != nil {
-			return fs.fail("invalid --path-prefix: %v", err)
-		}
+	if err := opts.validatePrefix(fs); err != nil {
+		return err
 	}
 
 	root, err := openDir(*dir, false)
@@ -133,7 +149,7 @@ func cmdRecord(args []string, _ io.Reader, _ io.Writer, con *console, getenv fun
 			return err
 		}
 
-		if detTot.set && detTot.value != m.Machines {
+		if detTot.isSet() && detTot.value != m.Machines {
 			return fmt.Errorf("%s, but %s was split for %d machines", detTot.label(), manifestName(idx.value), m.Machines)
 		}
 	}
@@ -142,18 +158,15 @@ func cmdRecord(args []string, _ io.Reader, _ io.Writer, con *console, getenv fun
 		return fmt.Errorf("no reports given, but machine %d was assigned %d tests", idx.value, len(m.Tests))
 	}
 
-	files, err := readReports(fs.Args(), reportOptions{
-		format:     *format,
-		src:        src,
-		caseFrom:   *caseFrom,
-		prefix:     *prefix,
-		splitFiles: splitFileSet(m.Tests),
-	})
+	if opts.caseFrom == "name" {
+		opts.splitFiles = splitFileSet(m.Tests)
+	}
+	files, err := readReports(fs.Args(), *opts)
 	if err != nil {
 		return err
 	}
 
-	if *format == "lines" && len(m.Tests) > 0 && len(files) == 0 {
+	if opts.format == "lines" && len(m.Tests) > 0 && len(files) == 0 {
 		return fmt.Errorf("reports contain no entries for machine %d; the runner may have failed before writing them", idx.value)
 	}
 
@@ -404,7 +417,7 @@ func readReport(path string, opts reportOptions) (junit.Report, int64, error) {
 	case opts.format == "lines":
 		r, err = junit.ReadLines(counted)
 	case opts.caseFrom == "name":
-		r, err = junit.ReadWithKey(counted, opts.src, func(rawFile, caseName string) (string, error) {
+		r, err = junit.ReadWithKey(counted, fileSources[opts.fileFrom], func(rawFile, caseName string) (string, error) {
 			if _, _, hasCase := split.SplitCaseID(rawFile); hasCase {
 				return "", fmt.Errorf("%w: file path %q must not contain \"::\"", junit.ErrInvalidReport, rawFile)
 			}
@@ -421,7 +434,7 @@ func readReport(path string, opts reportOptions) (junit.Report, int64, error) {
 			return split.Canonical(canonFile+"::"+caseName, pathStyle())
 		})
 	default:
-		r, err = junit.Read(counted, opts.src)
+		r, err = junit.Read(counted, fileSources[opts.fileFrom])
 	}
 
 	switch {

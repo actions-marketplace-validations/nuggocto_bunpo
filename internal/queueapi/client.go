@@ -110,8 +110,22 @@ func checkRespVersion(got int64, endpoint string) error {
 	return nil
 }
 
+func encodePost(buildID, action string, request any) (WireRequest, error) {
+	body, err := json.Marshal(request)
+	if err != nil {
+		return WireRequest{}, fmt.Errorf("encode %s request: %w", action, err)
+	}
+
+	return WireRequest{
+		Method:      http.MethodPost,
+		Path:        "/api/v1/builds/" + url.PathEscape(buildID) + "/" + action,
+		ContentType: ContentTypeJSON,
+		Body:        body,
+	}, nil
+}
+
 func EncodeInit(cmd queue.InitCommand) (WireRequest, error) {
-	body, err := json.Marshal(initRequestOut{
+	return encodePost(cmd.BuildID, "init", initRequestOut{
 		Version:       queue.ProtocolVersion,
 		RunnerID:      cmd.RunnerID,
 		MachineIndex:  cmd.MachineIndex,
@@ -119,16 +133,6 @@ func EncodeInit(cmd queue.InitCommand) (WireRequest, error) {
 		Tests:         cmd.Tests,
 		PredictionsMS: cmd.PredictionsMS,
 	})
-	if err != nil {
-		return WireRequest{}, fmt.Errorf("encode init request: %w", err)
-	}
-
-	return WireRequest{
-		Method:      http.MethodPost,
-		Path:        "/api/v1/builds/" + url.PathEscape(cmd.BuildID) + "/init",
-		ContentType: ContentTypeJSON,
-		Body:        body,
-	}, nil
 }
 
 func ParseInitResponse(status int, raw []byte) (InitResponse, error) {
@@ -149,22 +153,7 @@ func ParseInitResponse(status int, raw []byte) (InitResponse, error) {
 }
 
 func EncodeLease(buildID string, cmd queue.LeaseCommand) (WireRequest, error) {
-	body, err := json.Marshal(leaseRequestOut{
-		Version:      queue.ProtocolVersion,
-		RunnerID:     cmd.RunnerID,
-		MachineIndex: cmd.MachineIndex,
-		RequestID:    cmd.RequestID,
-	})
-	if err != nil {
-		return WireRequest{}, fmt.Errorf("encode lease request: %w", err)
-	}
-
-	return WireRequest{
-		Method:      http.MethodPost,
-		Path:        "/api/v1/builds/" + url.PathEscape(buildID) + "/lease",
-		ContentType: ContentTypeJSON,
-		Body:        body,
-	}, nil
+	return encodePost(buildID, "lease", leaseRequestOut{Version: queue.ProtocolVersion, LeaseCommand: cmd})
 }
 
 func ParseLeaseResponse(status int, raw []byte) (LeaseResponse, error) {
@@ -198,21 +187,7 @@ func ParseLeaseResponse(status int, raw []byte) (LeaseResponse, error) {
 }
 
 func EncodeHeartbeat(buildID string, cmd queue.HeartbeatCommand) (WireRequest, error) {
-	body, err := json.Marshal(heartbeatRequestOut{
-		Version:  queue.ProtocolVersion,
-		RunnerID: cmd.RunnerID,
-		LeaseID:  cmd.LeaseID,
-	})
-	if err != nil {
-		return WireRequest{}, fmt.Errorf("encode heartbeat request: %w", err)
-	}
-
-	return WireRequest{
-		Method:      http.MethodPost,
-		Path:        "/api/v1/builds/" + url.PathEscape(buildID) + "/heartbeat",
-		ContentType: ContentTypeJSON,
-		Body:        body,
-	}, nil
+	return encodePost(buildID, "heartbeat", heartbeatRequestOut{Version: queue.ProtocolVersion, HeartbeatCommand: cmd})
 }
 
 func ParseHeartbeatResponse(status int, raw []byte) (HeartbeatResponse, error) {
@@ -233,22 +208,7 @@ func ParseHeartbeatResponse(status int, raw []byte) (HeartbeatResponse, error) {
 }
 
 func EncodeReport(buildID string, cmd queue.ReportCommand) (WireRequest, error) {
-	body, err := json.Marshal(reportRequestOut{
-		Version:  queue.ProtocolVersion,
-		RunnerID: cmd.RunnerID,
-		LeaseID:  cmd.LeaseID,
-		Results:  cmd.Results,
-	})
-	if err != nil {
-		return WireRequest{}, fmt.Errorf("encode report request: %w", err)
-	}
-
-	return WireRequest{
-		Method:      http.MethodPost,
-		Path:        "/api/v1/builds/" + url.PathEscape(buildID) + "/report",
-		ContentType: ContentTypeJSON,
-		Body:        body,
-	}, nil
+	return encodePost(buildID, "report", reportRequestOut{Version: queue.ProtocolVersion, ReportCommand: cmd})
 }
 
 func ParseReportResponse(status int, raw []byte) (ReportResponse, error) {

@@ -157,19 +157,18 @@ type AttemptStatus string
 const (
 	AttemptLeased  AttemptStatus = "leased"
 	AttemptExpired AttemptStatus = "expired"
-	AttemptPassed  AttemptStatus = "passed"
-	AttemptFailed  AttemptStatus = "failed"
-	AttemptSkipped AttemptStatus = "skipped"
-	AttemptError   AttemptStatus = "error"
+	AttemptPassed  AttemptStatus = AttemptStatus(OutcomePassed)
+	AttemptFailed  AttemptStatus = AttemptStatus(OutcomeFailed)
+	AttemptSkipped AttemptStatus = AttemptStatus(OutcomeSkipped)
+	AttemptError   AttemptStatus = AttemptStatus(OutcomeError)
 )
 
 func (a AttemptStatus) Valid() bool {
-	return a == AttemptLeased || a == AttemptExpired || a == AttemptPassed ||
-		a == AttemptFailed || a == AttemptSkipped || a == AttemptError
+	return a == AttemptLeased || a == AttemptExpired || a.HasReportedOutcome()
 }
 
 func (a AttemptStatus) HasReportedOutcome() bool {
-	return a == AttemptPassed || a == AttemptFailed || a == AttemptSkipped || a == AttemptError
+	return Outcome(a).Valid()
 }
 
 // Disposition is how the server classified a submitted attempt result.

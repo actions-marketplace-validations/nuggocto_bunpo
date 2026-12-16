@@ -277,6 +277,7 @@ type HealthResponse struct {
 
 // --- Client-side request wire structs ---
 
+// Init carries the build ID in the URL only. The other command bodies match the core types.
 type initRequestOut struct {
 	Version       int64        `json:"version"`
 	RunnerID      string       `json:"runner_id"`
@@ -287,23 +288,18 @@ type initRequestOut struct {
 }
 
 type leaseRequestOut struct {
-	Version      int64  `json:"version"`
-	RunnerID     string `json:"runner_id"`
-	MachineIndex *int   `json:"machine_index"`
-	RequestID    string `json:"request_id"`
+	Version int64 `json:"version"`
+	queue.LeaseCommand
 }
 
 type heartbeatRequestOut struct {
-	Version  int64  `json:"version"`
-	RunnerID string `json:"runner_id"`
-	LeaseID  int64  `json:"lease_id"`
+	Version int64 `json:"version"`
+	queue.HeartbeatCommand
 }
 
 type reportRequestOut struct {
-	Version  int64                `json:"version"`
-	RunnerID string               `json:"runner_id"`
-	LeaseID  int64                `json:"lease_id"`
-	Results  []queue.ReportResult `json:"results"`
+	Version int64 `json:"version"`
+	queue.ReportCommand
 }
 
 // readStrictJSON reads a size-bounded body and strictly decodes it into v,

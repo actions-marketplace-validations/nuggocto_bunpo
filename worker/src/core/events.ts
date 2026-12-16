@@ -1,10 +1,10 @@
 import { compareUTF8 } from "./canonical.ts";
 import {
-  type AttemptStatus,
   type Config,
   type Disposition,
   type HistoryRecord,
   type InitConflict,
+  type Lease,
   type LeaseAttempt,
   type Outcome,
   type RunnerState,
@@ -102,14 +102,15 @@ export function hasInitConflict(conflicts: readonly InitConflict[], runnerID: st
 
 export function hasHistoryRecord(
   history: readonly HistoryRecord[],
-  rec: Omit<HistoryRecord, "at_ms">,
+  lease: Lease,
+  rec: ReportedAttempt,
 ): boolean {
   for (let i = 0; i < history.length; i++) {
     const h = history[i]!;
     if (
       h.generation === rec.generation &&
-      h.lease_id === rec.lease_id &&
-      h.runner_id === rec.runner_id &&
+      h.lease_id === lease.lease_id &&
+      h.runner_id === lease.runner_id &&
       h.outcome === rec.outcome &&
       h.timed === rec.timed &&
       h.duration_ms === rec.duration_ms &&
@@ -140,19 +141,6 @@ export function validateReportValues(outcome: Outcome, timed: boolean, durationM
     return errInvalid(`duration_ms ${durationMS} is outside 0..${MaxDurationMS}`);
   }
   return null;
-}
-
-export function outcomeToAttemptStatus(o: Outcome): AttemptStatus {
-  switch (o) {
-    case "passed":
-      return "passed";
-    case "failed":
-      return "failed";
-    case "skipped":
-      return "skipped";
-    default:
-      return "error";
-  }
 }
 
 export interface ApplyOptions {
@@ -480,17 +468,7 @@ function applyReported(s: State, atMS: number, d: ReportedData | undefined): voi
       if (t.history.length >= MaxTestHistory) {
         throw new Error(`test ${res.test_index} history is already full`);
       }
-      const rec = {
-        attempt_id: formatAttemptID(res.test_index, res.generation),
-        generation: res.generation,
-        lease_id: d.lease_id,
-        runner_id: d.runner_id,
-        outcome: res.outcome,
-        timed: res.timed,
-        duration_ms: res.duration_ms,
-        disposition: res.disposition,
-      };
-      if (hasHistoryRecord(t.history, rec)) {
+      if (hasHistoryRecord(t.history, lease, res)) {
         throw new Error(`duplicate ${res.disposition} history record for test ${res.test_index}`);
       }
     } else {
@@ -507,7 +485,7 @@ function applyReported(s: State, atMS: number, d: ReportedData | undefined): voi
     const t = s.tests[res.test_index]!;
     if (res.disposition === "accepted") {
       const att = t.attempts[res.generation - 1]!;
-      att.status = outcomeToAttemptStatus(res.outcome);
+      att.status = res.outcome;
       att.timed = res.timed;
       att.duration_ms = res.duration_ms;
       att.finished_at_ms = atMS;

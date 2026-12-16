@@ -3,7 +3,6 @@ import {
   type ReportedAttempt,
   hasHistoryRecord,
   hasInitConflict,
-  outcomeToAttemptStatus,
   validateReportValues,
 } from "./events.ts";
 import {
@@ -42,7 +41,7 @@ import {
   effectiveLimits,
   errInvalid,
   formatAttemptID,
-  hasReportedOutcome,
+  isValidOutcome,
   stateVerdict,
   validBuildID,
   validRequestID,
@@ -202,6 +201,11 @@ export type DecideOutcome<T> =
   | { events: QueueEvent[]; response: T; error: null }
   | { events: QueueEvent[]; response: null; error: QueueError };
 
+// Validation failures precede expiry. Later errors can carry events that must be persisted.
+function rejectCommand(error: QueueError): DecideOutcome<never> {
+  return { events: [], response: null, error };
+}
+
 interface ExpiryOverlay {
   nowMS: number;
   finalized: boolean;
@@ -313,26 +317,26 @@ function overlayVerdict(ov: ExpiryOverlay, s: State): Verdict {
 // to MaxInitConflicts distinct runner/digest pairs).
 export function decideInit(s: State, nowMS: number, cmd: InitCommand): DecideOutcome<InitResponse> {
   if (!Number.isInteger(nowMS) || nowMS < 0) {
-    return { events: [], response: null, error: errInvalid("now_ms must not be negative") };
+    return rejectCommand(errInvalid("now_ms must not be negative"));
   }
   if (!validBuildID(cmd.build_id)) {
-    return { events: [], response: null, error: errInvalid(`invalid build_id ${JSON.stringify(cmd.build_id)}`) };
+    return rejectCommand(errInvalid(`invalid build_id ${JSON.stringify(cmd.build_id)}`));
   }
   if (!validRunnerID(cmd.runner_id)) {
-    return { events: [], response: null, error: errInvalid(`invalid runner_id ${JSON.stringify(cmd.runner_id)}`) };
+    return rejectCommand(errInvalid(`invalid runner_id ${JSON.stringify(cmd.runner_id)}`));
   }
   const miErr = validateMachineIndex(cmd.machine_index);
   if (miErr) {
-    return { events: [], response: null, error: miErr };
+    return rejectCommand(miErr);
   }
   const cfgErr = validateConfig(cmd.config, s.limits);
   if (cfgErr) {
-    return { events: [], response: null, error: cfgErr };
+    return rejectCommand(cfgErr);
   }
   const lim = effectiveLimits(s.limits);
   const testsErr = validateTestList(cmd.tests, cmd.predictions_ms, lim.maxTests);
   if (testsErr) {
-    return { events: [], response: null, error: testsErr };
+    return rejectCommand(testsErr);
   }
 
   const digest = configDigest(cmd.config, cmd.tests);
@@ -366,11 +370,9 @@ export function decideInit(s: State, nowMS: number, cmd: InitCommand): DecideOut
   }
 
   if (s.buildID !== cmd.build_id) {
-    return {
-      events: [],
-      response: null,
-      error: errInvalid(`state belongs to build ${JSON.stringify(s.buildID)}, not ${JSON.stringify(cmd.build_id)}`),
-    };
+    return rejectCommand(
+      errInvalid(`state belongs to build ${JSON.stringify(s.buildID)}, not ${JSON.stringify(cmd.build_id)}`),
+    );
   }
 
   if (digest === s.digest) {
@@ -391,7 +393,7 @@ export function decideInit(s: State, nowMS: number, cmd: InitCommand): DecideOut
   const reason = describeInitDiff(s, cmd);
   const err = new QueueError(409, ErrCodeInitConflict, reason);
   if (s.conflicts.length >= MaxInitConflicts || hasInitConflict(s.conflicts, cmd.runner_id, digest)) {
-    return { events: [], response: null, error: err };
+    return rejectCommand(err);
   }
 
   const now = Math.max(nowMS, s.lastSeenMS);
@@ -440,21 +442,17 @@ function describeInitDiff(s: State, cmd: InitCommand): string {
 // replay, and deals a new batch or returns wait/done without mutating State.
 export function decideLease(s: State, nowMS: number, cmd: LeaseCommand): DecideOutcome<LeaseResponse> {
   if (!s.initialized) {
-    return {
-      events: [],
-      response: null,
-      error: new QueueError(404, ErrCodeBuildNotFound, "build not initialized"),
-    };
+    return rejectCommand(new QueueError(404, ErrCodeBuildNotFound, "build not initialized"));
   }
   if (!validRunnerID(cmd.runner_id)) {
-    return { events: [], response: null, error: errInvalid(`invalid runner_id ${JSON.stringify(cmd.runner_id)}`) };
+    return rejectCommand(errInvalid(`invalid runner_id ${JSON.stringify(cmd.runner_id)}`));
   }
   if (!validRequestID(cmd.request_id)) {
-    return { events: [], response: null, error: errInvalid(`invalid request_id ${JSON.stringify(cmd.request_id)}`) };
+    return rejectCommand(errInvalid(`invalid request_id ${JSON.stringify(cmd.request_id)}`));
   }
   const miErr = validateMachineIndex(cmd.machine_index);
   if (miErr) {
-    return { events: [], response: null, error: miErr };
+    return rejectCommand(miErr);
   }
 
   const ov = evaluateExpiry(s, nowMS);
@@ -692,33 +690,29 @@ function computeWaitMS(s: State, ov: ExpiryOverlay, now: number): number {
   return Math.max(minWait, Math.min(wait, maxWait));
 }
 
+function runnerLease(s: State, runnerID: string, leaseID: number): Lease | QueueError {
+  if (!s.initialized) {
+    return new QueueError(404, ErrCodeBuildNotFound, "build not initialized");
+  }
+  if (!validRunnerID(runnerID)) {
+    return errInvalid(`invalid runner_id ${JSON.stringify(runnerID)}`);
+  }
+  if (leaseID < 1 || leaseID > s.leases.length) {
+    return new QueueError(400, ErrCodeUnknownLease, `unknown lease_id ${leaseID}`);
+  }
+  const lease = s.leases[leaseID - 1]!;
+  if (lease.runner_id !== runnerID) {
+    return new QueueError(400, ErrCodeRunnerMismatch, `lease ${leaseID} belongs to another runner`);
+  }
+  return lease;
+}
+
 // Pure heartbeat decision: emits no events when the lease is still active so
 // the caller can extend deadlines without appending to the event log.
 export function decideHeartbeat(s: State, nowMS: number, cmd: HeartbeatCommand): DecideOutcome<HeartbeatResponse> {
-  if (!s.initialized) {
-    return {
-      events: [],
-      response: null,
-      error: new QueueError(404, ErrCodeBuildNotFound, "build not initialized"),
-    };
-  }
-  if (!validRunnerID(cmd.runner_id)) {
-    return { events: [], response: null, error: errInvalid(`invalid runner_id ${JSON.stringify(cmd.runner_id)}`) };
-  }
-  if (cmd.lease_id < 1 || cmd.lease_id > s.leases.length) {
-    return {
-      events: [],
-      response: null,
-      error: new QueueError(400, ErrCodeUnknownLease, `unknown lease_id ${cmd.lease_id}`),
-    };
-  }
-  const lease = s.leases[cmd.lease_id - 1]!;
-  if (lease.runner_id !== cmd.runner_id) {
-    return {
-      events: [],
-      response: null,
-      error: new QueueError(400, ErrCodeRunnerMismatch, `lease ${cmd.lease_id} belongs to another runner`),
-    };
+  const lease = runnerLease(s, cmd.runner_id, cmd.lease_id);
+  if (lease instanceof QueueError) {
+    return rejectCommand(lease);
   }
 
   const now = Math.max(nowMS, s.lastSeenMS);
@@ -750,71 +744,38 @@ export function decideHeartbeat(s: State, nowMS: number, cmd: HeartbeatCommand):
 // Pure report decision: classifies each attempt as accepted, duplicate,
 // conflict, or stale and emits a reported event only for state-changing items.
 export function decideReport(s: State, nowMS: number, cmd: ReportCommand): DecideOutcome<ReportResponse> {
-  if (!s.initialized) {
-    return {
-      events: [],
-      response: null,
-      error: new QueueError(404, ErrCodeBuildNotFound, "build not initialized"),
-    };
-  }
-  if (!validRunnerID(cmd.runner_id)) {
-    return { events: [], response: null, error: errInvalid(`invalid runner_id ${JSON.stringify(cmd.runner_id)}`) };
-  }
-  if (cmd.lease_id < 1 || cmd.lease_id > s.leases.length) {
-    return {
-      events: [],
-      response: null,
-      error: new QueueError(400, ErrCodeUnknownLease, `unknown lease_id ${cmd.lease_id}`),
-    };
-  }
-  const lease = s.leases[cmd.lease_id - 1]!;
-  if (lease.runner_id !== cmd.runner_id) {
-    return {
-      events: [],
-      response: null,
-      error: new QueueError(400, ErrCodeRunnerMismatch, `lease ${cmd.lease_id} belongs to another runner`),
-    };
+  const lease = runnerLease(s, cmd.runner_id, cmd.lease_id);
+  if (lease instanceof QueueError) {
+    return rejectCommand(lease);
   }
   if (cmd.results.length !== lease.attempts.length) {
-    return {
-      events: [],
-      response: null,
-      error: errInvalid(
-        `report has ${cmd.results.length} results, lease ${cmd.lease_id} has ${lease.attempts.length} attempts`,
-      ),
-    };
+    return rejectCommand(
+      errInvalid(`report has ${cmd.results.length} results, lease ${cmd.lease_id} has ${lease.attempts.length} attempts`),
+    );
   }
 
   const byIndex = new Map<number, ReportResult>();
   for (let i = 0; i < cmd.results.length; i++) {
     const res = cmd.results[i]!;
     if (res.test_index < 0 || res.test_index >= s.tests.length) {
-      return { events: [], response: null, error: errInvalid(`test_index ${res.test_index} out of range`) };
+      return rejectCommand(errInvalid(`test_index ${res.test_index} out of range`));
     }
     const t = s.tests[res.test_index]!;
     if (res.generation < 1 || res.generation > t.generation) {
-      return {
-        events: [],
-        response: null,
-        error: errInvalid(`test ${res.test_index} generation ${res.generation} outside 1..${t.generation}`),
-      };
+      return rejectCommand(errInvalid(`test ${res.test_index} generation ${res.generation} outside 1..${t.generation}`));
     }
     const wantAttemptID = formatAttemptID(res.test_index, res.generation);
     if (res.attempt_id !== "" && res.attempt_id !== wantAttemptID) {
-      return {
-        events: [],
-        response: null,
-        error: errInvalid(
-          `attempt_id ${JSON.stringify(res.attempt_id)} does not match ${JSON.stringify(wantAttemptID)}`,
-        ),
-      };
+      return rejectCommand(
+        errInvalid(`attempt_id ${JSON.stringify(res.attempt_id)} does not match ${JSON.stringify(wantAttemptID)}`),
+      );
     }
     const valErr = validateReportValues(res.outcome, res.timed, res.duration_ms);
     if (valErr) {
-      return { events: [], response: null, error: valErr };
+      return rejectCommand(valErr);
     }
     if (byIndex.has(res.test_index)) {
-      return { events: [], response: null, error: errInvalid(`duplicate result for test_index ${res.test_index}`) };
+      return rejectCommand(errInvalid(`duplicate result for test_index ${res.test_index}`));
     }
     byIndex.set(res.test_index, res);
   }
@@ -824,13 +785,9 @@ export function decideReport(s: State, nowMS: number, cmd: ReportCommand): Decid
     const want = lease.attempts[i]!;
     const got = byIndex.get(want.test_index);
     if (!got || got.generation !== want.generation) {
-      return {
-        events: [],
-        response: null,
-        error: errInvalid(
-          `report must contain attempt ${formatAttemptID(want.test_index, want.generation)} of lease ${cmd.lease_id}`,
-        ),
-      };
+      return rejectCommand(
+        errInvalid(`report must contain attempt ${formatAttemptID(want.test_index, want.generation)} of lease ${cmd.lease_id}`),
+      );
     }
     ordered[i] = got;
   }
@@ -849,30 +806,16 @@ export function decideReport(s: State, nowMS: number, cmd: ReportCommand): Decid
     const t = s.tests[res.test_index]!;
     const att = t.attempts[res.generation - 1]!;
     let disp: Disposition;
-    let persist = false;
 
-    if (hasReportedOutcome(att.status)) {
+    if (isValidOutcome(att.status)) {
       if (
-        att.status === outcomeToAttemptStatus(res.outcome) &&
+        att.status === res.outcome &&
         att.timed === res.timed &&
         att.duration_ms === res.duration_ms
       ) {
         disp = "duplicate";
       } else {
         disp = "conflict";
-        const rec = {
-          attempt_id: formatAttemptID(res.test_index, res.generation),
-          generation: res.generation,
-          lease_id: cmd.lease_id,
-          runner_id: cmd.runner_id,
-          outcome: res.outcome,
-          timed: res.timed,
-          duration_ms: res.duration_ms,
-          disposition: disp,
-        };
-        if (t.history.length < MaxTestHistory && !hasHistoryRecord(t.history, rec)) {
-          persist = true;
-        }
       }
       allAccepted = false;
     } else if (
@@ -882,7 +825,6 @@ export function decideReport(s: State, nowMS: number, cmd: ReportCommand): Decid
       t.activeLeaseID === cmd.lease_id
     ) {
       disp = "accepted";
-      persist = true;
       counts.leased--;
       switch (res.outcome) {
         case "passed":
@@ -904,31 +846,21 @@ export function decideReport(s: State, nowMS: number, cmd: ReportCommand): Decid
       }
     } else {
       disp = "stale";
-      const rec = {
-        attempt_id: formatAttemptID(res.test_index, res.generation),
-        generation: res.generation,
-        lease_id: cmd.lease_id,
-        runner_id: cmd.runner_id,
-        outcome: res.outcome,
-        timed: res.timed,
-        duration_ms: res.duration_ms,
-        disposition: disp,
-      };
-      if (t.history.length < MaxTestHistory && !hasHistoryRecord(t.history, rec)) {
-        persist = true;
-      }
       allAccepted = false;
     }
 
-    if (persist) {
-      stored.push({
+    if (disp !== "duplicate") {
+      const result: ReportedAttempt = {
         test_index: res.test_index,
         generation: res.generation,
         outcome: res.outcome,
         timed: res.timed,
         duration_ms: res.duration_ms,
         disposition: disp,
-      });
+      };
+      if (disp === "accepted" || (t.history.length < MaxTestHistory && !hasHistoryRecord(t.history, lease, result))) {
+        stored.push(result);
+      }
     }
 
     disps[i] = {
@@ -967,11 +899,7 @@ export function decideReport(s: State, nowMS: number, cmd: ReportCommand): Decid
 // build to a terminal verdict.
 export function decideStatus(s: State, nowMS: number): DecideOutcome<StatusResponse> {
   if (!s.initialized) {
-    return {
-      events: [],
-      response: null,
-      error: new QueueError(404, ErrCodeBuildNotFound, "build not initialized"),
-    };
+    return rejectCommand(new QueueError(404, ErrCodeBuildNotFound, "build not initialized"));
   }
 
   const ov = evaluateExpiry(s, nowMS);
@@ -1085,26 +1013,18 @@ export function decideStatus(s: State, nowMS: number): DecideOutcome<StatusRespo
 // running build to a terminal verdict.
 export function decideListTests(s: State, nowMS: number, cmd: ListTestsCommand): DecideOutcome<ListTestsResponse> {
   if (!s.initialized) {
-    return {
-      events: [],
-      response: null,
-      error: new QueueError(404, ErrCodeBuildNotFound, "build not initialized"),
-    };
+    return rejectCommand(new QueueError(404, ErrCodeBuildNotFound, "build not initialized"));
   }
 
   if (!Number.isInteger(cmd.cursor) || cmd.cursor < 0) {
-    return { events: [], response: null, error: errInvalid(`cursor ${cmd.cursor} must not be negative`) };
+    return rejectCommand(errInvalid(`cursor ${cmd.cursor} must not be negative`));
   }
   let limit = cmd.limit;
   if (limit === 0) {
     limit = DefaultTestsPageLimit;
   }
   if (!Number.isInteger(limit) || limit < 1 || limit > MaxTestsPageLimit) {
-    return {
-      events: [],
-      response: null,
-      error: errInvalid(`limit ${limit} is outside 1..${MaxTestsPageLimit}`),
-    };
+    return rejectCommand(errInvalid(`limit ${limit} is outside 1..${MaxTestsPageLimit}`));
   }
 
   let stateFilter: Set<TestStatus> | null = null;
@@ -1122,7 +1042,7 @@ export function decideListTests(s: State, nowMS: number, cmd: ListTestsCommand):
       ) {
         stateFilter.add(st);
       } else {
-        return { events: [], response: null, error: errInvalid(`invalid state filter ${JSON.stringify(st)}`) };
+        return rejectCommand(errInvalid(`invalid state filter ${JSON.stringify(st)}`));
       }
     }
   }

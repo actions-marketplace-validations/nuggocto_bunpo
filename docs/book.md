@@ -250,6 +250,7 @@ scripts/                 release build, Action installer, server smoke test, dog
 worker/                  Cloudflare Worker + SQLite Durable Objects queue server
 cmd/bunpo/               the CLI: flags, files, messages, exit codes, --queue wrapper
 cmd/bunpo-server/        standalone live-queue HTTP server (in memory or --data DIR) + dashboard
+internal/atomicfile/     shared temporary-file writes for CLI output and queue batches
 internal/ci/             pure CI provider and BUNPO_INDEX/BUNPO_TOTAL detection
 internal/dashboard/      embedded shared static live-queue dashboard (also served by worker/)
 internal/split/          canonical identifiers, dealing, plan, digest
@@ -263,7 +264,7 @@ internal/queuerunner/    sans-I/O worker and status machines, thin OS driver, pr
 internal/sim/            deterministic single-goroutine live-queue simulator and independent oracle
 ```
 
-Only `cmd/bunpo`, `cmd/bunpo-server`, `internal/queueapi` (HTTP), and
+Only `cmd/bunpo`, `cmd/bunpo-server`, `internal/atomicfile`, `internal/queueapi` (HTTP), and
 `internal/queuerunner`'s thin driver (`driver.go`, `proc_unix.go`) touch I/O or
 the operating system. The core packages (`ci`, `split`, `timing`, `junit`,
 `manifest`, `jsonfile`, `queue`) and `queuerunner`'s `Machine`/`StatusMachine`
