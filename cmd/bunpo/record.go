@@ -226,26 +226,27 @@ func readManifest(root *os.Root, dir string, index int) (manifest.Manifest, erro
 // machine, since they may have run twice, and warns about assigned files the
 // reports left out.
 func compareWithManifest(con *console, m manifest.Manifest, files map[string]junit.File) error {
-	assigned := make(map[string]bool, len(m.Tests))
-	for _, id := range m.Tests {
-		assigned[id] = true
-	}
-
 	var extra, missing []string
-	for _, id := range slices.Sorted(maps.Keys(files)) {
-		if !assigned[id] {
-			extra = append(extra, id)
-		}
-	}
-
 	for _, id := range m.Tests {
 		if _, ok := files[id]; !ok {
 			missing = append(missing, id)
 		}
 	}
 
+	// Manifest IDs are unique and sorted. Only look for extras when the
+	// reports contain more entries than we matched.
+	if len(files) > len(m.Tests)-len(missing) {
+		for id := range files {
+			if _, found := slices.BinarySearch(m.Tests, id); !found {
+				extra = append(extra, id)
+			}
+		}
+		slices.Sort(extra)
+	}
+
 	splitHint := ""
-	if sf := splitFileSet(m.Tests); len(sf) > 0 {
+	if len(extra) > 0 {
+		sf := splitFileSet(m.Tests)
 		for _, id := range extra {
 			if sf[id] {
 				splitHint = "\nthis machine was assigned sub-file cases; pass --case-from name (for simple testcase names) or use --format lines"
@@ -287,8 +288,13 @@ func compareWithManifest(con *console, m manifest.Manifest, files map[string]jun
 func runReport(m manifest.Manifest, speed split.Speed, files map[string]junit.File) (report manifest.RunReport, failed, skipped int, err error) {
 	report = manifest.RunReport{Index: m.Index, Machines: m.Machines, RunID: m.RunID, Tests: make(timing.Report, len(files))}
 
-	for _, id := range slices.Sorted(maps.Keys(files)) {
-		f := files[id]
+	// compareWithManifest rejected extras. Visit the assigned IDs in byte
+	// order so a scaling error still names the first offending test.
+	for _, id := range m.Tests {
+		f, ok := files[id]
+		if !ok {
+			continue
+		}
 		switch {
 		case f.Failed:
 			report.Tests[id] = timing.Observation{}

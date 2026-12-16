@@ -156,6 +156,26 @@ func TestSplit(t *testing.T) {
 	}
 }
 
+func TestSplitWithTimingsUsesOnlySelectedSamples(t *testing.T) {
+	inv := inventory(t, "a", "b", "c", "d")
+	file := timing.File{Tests: map[string]timing.Entry{
+		"a":       {Samples: []int64{0}},
+		"b":       {Samples: []int64{21, 10}},
+		"c":       {},
+		"outside": {Samples: []int64{1000}},
+	}}
+
+	p, err := split.SplitWithTimings(inv, file, 2, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// The zero counts toward the median. Both empty and absent histories use it.
+	if p.Unknown != 2 || p.FillMS != 8 || !slices.Equal(p.Durations, []int64{0, 16, 8, 8}) {
+		t.Fatalf("unknown = %d, fill = %d, durations = %v", p.Unknown, p.FillMS, p.Durations)
+	}
+}
+
 func TestSplitFillsUnknownWithMedian(t *testing.T) {
 	tests := []struct {
 		name        string

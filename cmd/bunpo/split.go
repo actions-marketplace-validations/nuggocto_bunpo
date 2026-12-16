@@ -320,7 +320,7 @@ func splitList(root *os.Root, dir string, stdin io.Reader, total int, speeds []s
 		return split.Plan{}, false, err
 	}
 
-	p, err := split.SplitWeighted(inv, timings.Durations(), total, speeds)
+	p, err := split.SplitWithTimings(inv, timings, total, speeds)
 	if err != nil {
 		return split.Plan{}, false, err
 	}

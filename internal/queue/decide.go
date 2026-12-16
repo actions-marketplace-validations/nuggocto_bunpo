@@ -544,6 +544,11 @@ func leaseResponseFromLease(s *State, lease *Lease, deadlineMS int64) LeaseRespo
 
 func selectBatch(s *State, ov *expiryOverlay) []int {
 	maxBatch := s.Config.MaxBatch
+	// With a cap of one, pending time cannot affect the first choice.
+	// Expiry only adds retries, which follow all first attempts.
+	if maxBatch == 1 && s.FirstUnleased < len(s.DealOrder) {
+		return []int{s.DealOrder[s.FirstUnleased]}
+	}
 
 	// No batch takes more than maxBatch first attempts, so only the first
 	// maxBatch in deal order are kept. remainingMS and totalPending still

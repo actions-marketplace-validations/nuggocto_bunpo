@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -24,7 +25,7 @@ func defaultConfig() queue.Config {
 	}
 }
 
-func mustApply(t *testing.T, s *queue.State, events []queue.Event) {
+func mustApply(t testing.TB, s *queue.State, events []queue.Event) {
 	t.Helper()
 
 	for _, ev := range events {
@@ -240,6 +241,34 @@ func TestInitConflictsBoundedAndFailedPrecedence(t *testing.T) {
 
 	if s.Verdict() != queue.VerdictFailed {
 		t.Fatalf("verdict = %s; want failed", s.Verdict())
+	}
+}
+
+func TestSingleTestLeasesAfterReplay(t *testing.T) {
+	cfg := defaultConfig()
+	cfg.MaxBatch = 1
+	log, _, err := queue.DecideInit(queue.NewState(queue.DefaultLimits()), 1, queue.InitCommand{
+		BuildID: "b", RunnerID: "r", Config: cfg,
+		Tests:         []string{"a", "b", "c"},
+		PredictionsMS: []*int64{int64Ptr(100), int64Ptr(300), int64Ptr(200)},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Let each lease expire. All first attempts must precede the longest retry.
+	for i, want := range []string{"1.1", "2.1", "0.1", "1.2"} {
+		s := queue.NewState(queue.DefaultLimits())
+		mustApply(t, s, log)
+		now := 1 + int64(i)*cfg.LeaseTTLMS
+		events, lease, err := queue.DecideLease(s, now, queue.LeaseCommand{RunnerID: "r", RequestID: fmt.Sprintf("q%d", i)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(lease.Attempts) != 1 || lease.Attempts[0].AttemptID != want {
+			t.Fatalf("lease %d = %+v, want only %s", i, lease, want)
+		}
+		log = append(log, events...)
 	}
 }
 
@@ -744,6 +773,51 @@ func TestApplyRejectsDamagedEventsAtomically(t *testing.T) {
 			before := cloneState(t, s)
 			if err := s.Apply(tc.ev); err == nil || !equalExact(t, s, before) {
 				t.Fatalf("Apply(%s): err=%v or state mutated", tc.ev.Type, err)
+			}
+		})
+	}
+}
+
+func BenchmarkQueueDrain(b *testing.B) {
+	cmd := queue.InitCommand{BuildID: "b", RunnerID: "r", Config: defaultConfig()}
+	cmd.Config.Machines = 4
+	for i := range 20_000 {
+		cmd.Tests = append(cmd.Tests, fmt.Sprintf("t%05d", i))
+		cmd.PredictionsMS = append(cmd.PredictionsMS, int64Ptr(100))
+	}
+
+	for _, batch := range []int{1, queue.DefaultMaxBatch} {
+		b.Run(fmt.Sprintf("batch=%d", batch), func(b *testing.B) {
+			cmd.Config.MaxBatch = batch
+			b.ReportAllocs()
+			for b.Loop() {
+				s := queue.NewState(queue.DefaultLimits())
+				events, _, err := queue.DecideInit(s, 1, cmd)
+				if err != nil {
+					b.Fatal(err)
+				}
+				mustApply(b, s, events)
+
+				for i := 0; s.Counts.Passed < len(cmd.Tests); i++ {
+					events, lease, err := queue.DecideLease(s, 2, queue.LeaseCommand{RunnerID: "r", RequestID: strconv.Itoa(i)})
+					if err != nil || len(lease.Attempts) == 0 {
+						b.Fatalf("lease %d: %s, %v", i, lease.Status, err)
+					}
+					mustApply(b, s, events)
+
+					results := make([]queue.ReportResult, len(lease.Attempts))
+					for j, a := range lease.Attempts {
+						results[j] = queue.ReportResult{
+							AttemptID: a.AttemptID, TestIndex: a.TestIndex, Generation: a.Generation,
+							Outcome: queue.OutcomePassed, Timed: true, DurationMS: 100,
+						}
+					}
+					events, _, err = queue.DecideReport(s, 2, queue.ReportCommand{RunnerID: "r", LeaseID: lease.LeaseID, Results: results})
+					if err != nil {
+						b.Fatal(err)
+					}
+					mustApply(b, s, events)
+				}
 			}
 		})
 	}

@@ -413,6 +413,13 @@ function applyLeased(s: State, atMS: number, d: LeasedData | undefined): void {
     s.counts.pending--;
     s.counts.leased++;
   }
+
+  // Generations never decrease. Advance on apply so replay rebuilds the same cursor.
+  if (s.config.max_batch === 1) {
+    while (s.firstUnleased < s.dealOrder.length && s.tests[s.dealOrder[s.firstUnleased]!]!.generation > 0) {
+      s.firstUnleased++;
+    }
+  }
 }
 
 function applyReported(s: State, atMS: number, d: ReportedData | undefined): void {

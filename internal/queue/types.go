@@ -343,6 +343,7 @@ type State struct {
 	LastSeenMS         int64
 	Tests              []TestState
 	DealOrder          []int // immutable permutation of test indexes: EffectiveMS desc, index asc
+	FirstUnleased      int   // position in DealOrder for single-test batches
 	Counts             Counts
 	Leases             []Lease // 0-indexed; lease_id == index + 1
 	ActiveLeases       []int64 // strictly ascending active lease_ids

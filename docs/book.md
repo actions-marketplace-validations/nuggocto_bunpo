@@ -671,7 +671,10 @@ A time can use an exponent, because JavaScript writes very small numbers as
 `1e-7`, and a missing time counts as 0, because Playwright omits it on skipped
 cases.
 
-`record` then compares the report with the manifest:
+`record` walks the manifest in byte order and looks up each assigned file in
+the report. If the report has more files than matched, `record` searches the
+sorted manifest for each reported file and sorts just the unexpected names
+for diagnostics.
 
 - **A reported file that was not assigned to this machine** fails with status
   1. It probably ran on two machines, for instance because a runner matched
@@ -764,11 +767,13 @@ split(inventory, durations, machines, speeds)
 
 Speed factors (`--speeds` or `BUNPO_SPEEDS`, parsed by `split.ParseSpeeds`) are
 comma-separated positive decimals relative to a speed-1 reference machine (up
-to 6 decimal places, `<= 1,000,000`, optional spaces around commas). All ratio
-comparisons use exact 128-bit unsigned multiplication (`math/bits.Mul64`) in a
-single unified loop, so no floating-point arithmetic takes part in the split
-and uniform speed-1 splits reduce algebraically to least load, then fewest
-tests, then lower index. Because `record` multiplies observed durations by each
+to 6 decimal places, `<= 1,000,000`, optional spaces around commas). For
+different speeds the splitter compares ratios by exact 128-bit unsigned
+multiplication (`math/bits.Mul64`). For equal speeds the denominators cancel,
+so it compares loads, then counts, then machine indexes. When every speed
+is equal and every duration is zero, all loads stay tied. The splitter deals
+tests in byte order round robin, skipping the sort and machine search.
+Because `record` multiplies observed durations by each
 machine's speed from `manifest-<index>.json` back to speed-1 baseline units,
 timings recorded on a faster machine are never divided by speed twice on
 subsequent runs.
@@ -860,8 +865,10 @@ error, so a file from a newer release fails with its version number
 
 `Encode` runs the same checks before writing.
 
-`File.Durations()` returns each test's median. It leaves out tests without
-samples, so the split treats them as unknown.
+The CLI validates the entire file. Static splits and queue initialization
+then use `File.Duration(id)` to compute medians only for the current inventory.
+Missing entries and empty histories count as unknown. A recorded zero counts
+as a known duration.
 
 ### The median
 
@@ -993,6 +1000,10 @@ deciding from applying:
   when predictions are 0), clamped to `[1, max_batch]`. Retried tests
   (`generation > 0`) are always leased alone so a test that kills its runner
   cannot take healthy siblings down with it.
+  With `max_batch = 1`, both servers track the next first attempt in deal
+  order. Applying lease events advances this position, so replay restores it
+  without storing a new field in the log. Once every test has had a lease,
+  the scheduler scans for retries as usual.
 - **Wait backoff:** When no tests are pending while leases remain active,
   `lease` returns `status: "wait"` with `retry_after_ms` aiming for the active
   leases' predicted completion, backing off as `(now - latest) / 4` up to 15 s

@@ -219,6 +219,7 @@ export interface State {
   lastSeenMS: number;
   tests: TestState[];
   dealOrder: number[];
+  firstUnleased: number; // position in dealOrder for single-test batches
   counts: Counts;
   leases: Lease[];
   activeLeases: number[];
@@ -247,6 +248,7 @@ export function newState(lim?: Partial<Limits>): State {
     lastSeenMS: 0,
     tests: [],
     dealOrder: [],
+    firstUnleased: 0,
     counts: {
       total: 0,
       pending: 0,

@@ -11,6 +11,14 @@ import (
 // BenchmarkSplit checks the performance budget: under one second for
 // 50,000 tests.
 func BenchmarkSplit(b *testing.B) {
+	benchmarkSplit(b, true)
+}
+
+func BenchmarkSplitWithoutHistory(b *testing.B) {
+	benchmarkSplit(b, false)
+}
+
+func benchmarkSplit(b *testing.B, withHistory bool) {
 	const tests = 50_000
 
 	r := rand.New(rand.NewPCG(1, 2))
@@ -19,7 +27,7 @@ func BenchmarkSplit(b *testing.B) {
 
 	for i := range raw {
 		raw[i] = fmt.Sprintf("pkg%d/sub%d/test_%d.py", i%97, i%13, i)
-		if i%10 != 0 {
+		if withHistory && i%10 != 0 {
 			durations[raw[i]] = int64(r.IntN(600_000))
 		}
 	}

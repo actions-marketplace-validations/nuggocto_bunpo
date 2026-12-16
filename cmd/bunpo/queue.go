@@ -270,12 +270,10 @@ func cmdQueue(queueURL string, args []string, stdin io.Reader, stdout io.Writer,
 	}
 
 	ids := inv.IDs()
-	durations := timings.Durations()
 	preds := make([]*int64, len(ids))
 	for i, id := range ids {
-		if ms, ok := durations[id]; ok {
-			v := ms
-			preds[i] = &v
+		if ms, ok := timings.Duration(id); ok {
+			preds[i] = new(ms)
 		}
 	}
 

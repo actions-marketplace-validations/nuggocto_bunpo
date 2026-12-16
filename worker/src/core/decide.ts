@@ -595,6 +595,10 @@ function leaseResponseFromLease(s: State, lease: Lease, deadlineMS: number): Lea
 // ceil(pending / (2 * machines)) when every prediction is 0, capped by max_batch.
 function selectBatch(s: State, ov: ExpiryOverlay): number[] {
   const maxBatch = s.config.max_batch;
+  // Expiry only adds retries. A single first attempt always takes precedence.
+  if (maxBatch === 1 && s.firstUnleased < s.dealOrder.length) {
+    return [s.dealOrder[s.firstUnleased]!];
+  }
 
   // No batch takes more than maxBatch first attempts, so only the first
   // maxBatch in deal order are kept. remainingMS and totalPending still

@@ -65,6 +65,19 @@ func Split(inv Inventory, durations map[string]int64, machines int) (Plan, error
 // canonical speeds enter the digest so every machine agrees on both the split
 // and the record-time normalization baseline.
 func SplitWeighted(inv Inventory, durations map[string]int64, machines int, speeds []Speed) (Plan, error) {
+	return splitWeighted(inv, machines, speeds, len(durations), func(id string) (int64, bool) {
+		ms, ok := durations[id]
+		return ms, ok
+	})
+}
+
+// SplitWithTimings looks up medians only for tests in the inventory.
+// The CLI validates the whole timing file before calling it.
+func SplitWithTimings(inv Inventory, file timing.File, machines int, speeds []Speed) (Plan, error) {
+	return splitWeighted(inv, machines, speeds, len(file.Tests), file.Duration)
+}
+
+func splitWeighted(inv Inventory, machines int, speeds []Speed, historySize int, lookup func(string) (int64, bool)) (Plan, error) {
 	if machines < 1 || machines > MaxMachines {
 		return Plan{}, fmt.Errorf("%w: %d, want 1 to %d", ErrMachines, machines, MaxMachines)
 	}
@@ -74,7 +87,7 @@ func SplitWeighted(inv Inventory, durations map[string]int64, machines int, spee
 		return Plan{}, err
 	}
 
-	effective, fill, unknown, err := effectiveDurations(inv.ids, durations)
+	effective, fill, unknown, err := effectiveDurations(inv.ids, historySize, lookup)
 	if err != nil {
 		return Plan{}, err
 	}
@@ -107,13 +120,16 @@ func SplitWeighted(inv Inventory, durations map[string]int64, machines int, spee
 
 // effectiveDurations uses each recorded duration as it is and gives tests
 // without one the median of the others, or 0 with no history.
-func effectiveDurations(ids []string, durations map[string]int64) ([]int64, int64, int, error) {
+func effectiveDurations(ids []string, historySize int, lookup func(string) (int64, bool)) ([]int64, int64, int, error) {
 	effective := make([]int64, len(ids))
-	recorded := make([]bool, len(ids))
-	known := make([]int64, 0, min(len(ids), len(durations)))
+	if historySize == 0 {
+		return effective, 0, len(ids), nil
+	}
 
+	recorded := make([]bool, len(ids))
+	known := make([]int64, 0, min(len(ids), historySize))
 	for i, id := range ids {
-		ms, ok := durations[id]
+		ms, ok := lookup(id)
 		if !ok {
 			continue
 		}
@@ -145,6 +161,20 @@ func effectiveDurations(ids []string, durations map[string]int64) ([]int64, int6
 // speed), then fewest tests, then lowest index. When all speeds are 1 this
 // reduces algebraically to least load, then fewest tests, then lowest index.
 func deal(effective []int64, machines int, relSpeeds []int64) (owner []int, loads []int64, counts []int) {
+	owner = make([]int, len(effective))
+	loads = make([]int64, machines)
+	counts = make([]int, machines)
+
+	// Equal speeds reduce to weights of one. With zero durations all loads
+	// stay tied, so the count and index tie-breakers give round robin.
+	if slices.Max(relSpeeds) == 1 && !slices.ContainsFunc(effective, func(ms int64) bool { return ms != 0 }) {
+		for i := range owner {
+			owner[i] = i % machines
+			counts[owner[i]]++
+		}
+		return owner, loads, counts
+	}
+
 	// The inputs are in byte order and the sort is stable, so equal
 	// durations go in path order.
 	order := make([]int, len(effective))
@@ -155,10 +185,6 @@ func deal(effective []int64, machines int, relSpeeds []int64) (owner []int, load
 	slices.SortStableFunc(order, func(a, b int) int {
 		return cmp.Compare(effective[b], effective[a])
 	})
-
-	owner = make([]int, len(effective))
-	loads = make([]int64, machines)
-	counts = make([]int, machines)
 
 	for _, t := range order {
 		d := effective[t]
@@ -178,6 +204,9 @@ func deal(effective []int64, machines int, relSpeeds []int64) (owner []int, load
 }
 
 func betterWeightedTarget(candLoad, candCount, candSpeed, bestLoad, bestCount, bestSpeed int64) bool {
+	if candSpeed == bestSpeed {
+		return candLoad < bestLoad || (candLoad == bestLoad && candCount < bestCount)
+	}
 	if c := cmpRatio(candLoad, candSpeed, bestLoad, bestSpeed); c != 0 {
 		return c < 0
 	}

@@ -330,6 +330,14 @@ func (s *State) applyLeased(atMS int64, d *LeasedData) error {
 		s.Counts.Leased++
 	}
 
+	// Generations never decrease. Advancing on apply also rebuilds the
+	// cursor on replay, without assuming the log leased tests in order.
+	if s.Config.MaxBatch == 1 {
+		for s.FirstUnleased < len(s.DealOrder) && s.Tests[s.DealOrder[s.FirstUnleased]].Generation > 0 {
+			s.FirstUnleased++
+		}
+	}
+
 	return nil
 }
 
