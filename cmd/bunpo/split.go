@@ -33,8 +33,8 @@ func cmdSplit(args []string, stdin io.Reader, stdout io.Writer, con *console, ge
 	// The index names this machine's files. Files from an earlier attempt go
 	// before any check below can fail, so a failure leaves nothing that verify
 	// or merge could mistake for this attempt's files.
-	idx, idxErr := resolveIndex(visited["index"], *indexFlag, env, true, split.MaxMachines)
-	if idxErr == nil && idx.set {
+	idx, idxErr := resolveIndex(visited["index"], *indexFlag, env, split.MaxMachines)
+	if idxErr == nil && idx.isSet() {
 		if err := removeStale(*dir, manifestName(idx.value), reportName(idx.value)); err != nil {
 			return err
 		}
@@ -63,10 +63,10 @@ func cmdSplit(args []string, stdin io.Reader, stdout io.Writer, con *console, ge
 	}
 
 	switch {
-	case !tot.set && !*fromPlan:
+	case !tot.isSet() && !*fromPlan:
 		return fs.fail("--total is required; %s", missingFlagHint("split", env.Recognized))
 
-	case !idx.set:
+	case !idx.isSet():
 		return fs.fail("--index is required; %s", missingFlagHint("split", env.Recognized))
 	}
 
@@ -74,7 +74,7 @@ func cmdSplit(args []string, stdin io.Reader, stdout io.Writer, con *console, ge
 		return fs.fail("%v", err)
 	}
 
-	if tot.set && idx.value >= tot.value {
+	if tot.isSet() && idx.value >= tot.value {
 		if idx.source == sourceFlag && tot.source == sourceFlag {
 			return fs.fail("--index must be from 0 to %d", tot.value-1)
 		}
@@ -149,7 +149,7 @@ func printTests(stdout io.Writer, ids []string) error {
 	return w.Flush()
 }
 
-func shareFromList(root *os.Root, dir string, stdin io.Reader, idx, tot resolvedInt, speeds resolvedSpeeds, runID resolvedString, con *console) (manifest.Manifest, error) {
+func shareFromList(root *os.Root, dir string, stdin io.Reader, idx, tot resolvedInt, speeds resolvedSpeeds, runID resolvedRunID, con *console) (manifest.Manifest, error) {
 	p, found, err := splitList(root, dir, stdin, tot.value, speeds.values, con)
 	if err != nil {
 		return manifest.Manifest{}, err
@@ -166,10 +166,7 @@ func shareFromList(root *os.Root, dir string, stdin io.Reader, idx, tot resolved
 		}
 	}
 
-	sNote := ""
-	if !p.DefaultSpeeds() {
-		sNote = speedsNote(speeds, p.Speeds)
-	}
+	sNote := speedsNote(speeds, p)
 
 	con.info("machine %d of %d%s gets %d of %d tests%s%s%s", idx.value, tot.value, sourceNote(idx, tot), len(shard), len(p.Tests), predicted, sNote, runIDNote(runID))
 
@@ -183,7 +180,7 @@ func shareFromList(root *os.Root, dir string, stdin io.Reader, idx, tot resolved
 	}, nil
 }
 
-func shareFromPlan(root *os.Root, dir string, idx, tot resolvedInt, runID resolvedString, con *console) (manifest.Manifest, error) {
+func shareFromPlan(root *os.Root, dir string, idx, tot resolvedInt, runID resolvedRunID, con *console) (manifest.Manifest, error) {
 	data, ok, err := readFile(root, planName, manifest.MaxFileBytes)
 	if err != nil {
 		return manifest.Manifest{}, err
@@ -199,7 +196,7 @@ func shareFromPlan(root *os.Root, dir string, idx, tot resolvedInt, runID resolv
 	}
 
 	switch {
-	case tot.set && tot.value != p.Machines:
+	case tot.isSet() && tot.value != p.Machines:
 		return manifest.Manifest{}, fmt.Errorf("%s but %s splits for %d machines", tot.label(), planName, p.Machines)
 
 	case idx.value >= p.Machines:
@@ -262,7 +259,7 @@ func cmdPlan(args []string, stdin io.Reader, _ io.Writer, con *console, getenv f
 		return fs.fail("%v", err)
 	}
 
-	if !tot.set {
+	if !tot.isSet() {
 		return fs.fail("--total is required; %s", missingFlagHint("plan", env.Recognized))
 	}
 
@@ -298,10 +295,7 @@ func cmdPlan(args []string, stdin io.Reader, _ io.Writer, con *console, getenv f
 		return err
 	}
 
-	sNote := ""
-	if !p.DefaultSpeeds() {
-		sNote = speedsNote(speeds, p.Speeds)
-	}
+	sNote := speedsNote(speeds, p)
 
 	con.info("planned %d tests across %d machines%s%s in %s%s", len(p.Tests), tot.value, sourceNote(resolvedInt{}, tot), sNote, planName, runIDNote(runID))
 	return nil
@@ -320,7 +314,7 @@ func splitList(root *os.Root, dir string, stdin io.Reader, total int, speeds []s
 		return split.Plan{}, false, err
 	}
 
-	p, err := split.SplitWeighted(inv, timings.Durations(), total, speeds)
+	p, err := split.SplitWithTimings(inv, timings, total, speeds)
 	if err != nil {
 		return split.Plan{}, false, err
 	}

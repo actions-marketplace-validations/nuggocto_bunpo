@@ -154,12 +154,12 @@ func decodeNonNullArray[T any](dec *jsontext.Decoder, maxLen int, what string) (
 			return nil, fmt.Errorf("%s cannot be null", what)
 		}
 
-		var v T
-		if err := json.UnmarshalDecode(dec, &v); err != nil {
+		// Decode into the bounded slice so each element needs no separate allocation.
+		i := len(out)
+		out = out[:i+1]
+		if err := json.UnmarshalDecode(dec, &out[i]); err != nil {
 			return nil, err
 		}
-
-		out = append(out, v)
 	}
 
 	if _, err := dec.ReadToken(); err != nil {
@@ -235,7 +235,7 @@ func Decode(data []byte) (File, error) {
 	var firstBadID string
 	var firstErr error
 	for id, e := range raw.Tests {
-		err := jsonfile.Require(fmt.Sprintf("%s test %q", kind, id),
+		err := jsonfile.RequireTest(kind, id,
 			jsonfile.Member{Name: "samples", Present: e.Samples != nil},
 			jsonfile.Member{Name: "last_seen", Present: e.LastSeen != nil})
 		if err != nil {
@@ -293,6 +293,11 @@ func Encode(f File) ([]byte, error) {
 		MergedRuns: mergedRuns,
 		Tests:      tests,
 	}, MaxFileBytes)
+}
+
+// Duration returns the median for id. A missing test or empty history has no prediction.
+func (f File) Duration(id string) (int64, bool) {
+	return Median(f.Tests[id].Samples)
 }
 
 // Durations returns each test's median. Tests without samples are left out,

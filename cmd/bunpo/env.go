@@ -20,12 +20,13 @@ const (
 
 type resolvedInt struct {
 	value    int
-	set      bool
 	source   sourceKind
 	flagName string
 	envVar   ci.EnvVar
 	provider ci.Provider
 }
+
+func (r resolvedInt) isSet() bool { return r.source != sourceNone }
 
 func (r resolvedInt) fromEnv() bool {
 	return r.source == sourceBunpoEnv || r.source == sourceProvider
@@ -52,60 +53,33 @@ func (r resolvedInt) indexLabel() string {
 	return r.label()
 }
 
-type resolvedString struct {
-	value    string
-	set      bool
-	source   sourceKind
-	envVar   ci.EnvString
-	provider ci.Provider
+type resolvedRunID struct {
+	value  string
+	origin string
 }
 
-func resolveRunID(flagSet bool, flagVal string, env ci.Env) (resolvedString, error) {
+func resolveRunID(flagSet bool, flagVal string, env ci.Env) (resolvedRunID, error) {
 	if flagSet {
 		if flagVal == "" {
-			return resolvedString{}, fmt.Errorf("--run-id must not be empty")
+			return resolvedRunID{}, fmt.Errorf("--run-id must not be empty")
 		}
 
 		if err := ci.ValidateRunID(flagVal); err != nil {
-			return resolvedString{}, fmt.Errorf("--run-id=%q %v", flagVal, err)
+			return resolvedRunID{}, fmt.Errorf("--run-id=%q %v", flagVal, err)
 		}
 
-		return resolvedString{
-			value:  flagVal,
-			set:    true,
-			source: sourceFlag,
-		}, nil
+		return resolvedRunID{value: flagVal}, nil
 	}
 
-	if env.BunpoRunID.Set {
-		if env.BunpoRunID.Err != nil {
-			return resolvedString{}, env.BunpoRunID.Err
-		}
-
-		return resolvedString{
-			value:  env.BunpoRunID.Raw,
-			set:    true,
-			source: sourceBunpoEnv,
-			envVar: env.BunpoRunID,
-		}, nil
+	if v := env.BunpoRunID; v.Set {
+		return resolvedRunID{value: v.Raw, origin: v.Name}, v.Err
 	}
 
 	pr, ok, err := env.ProviderRunID()
-	if err != nil {
-		return resolvedString{}, err
+	if err != nil || !ok {
+		return resolvedRunID{}, err
 	}
-
-	if ok {
-		return resolvedString{
-			value:    pr.Var.Raw,
-			set:      true,
-			source:   sourceProvider,
-			envVar:   pr.Var,
-			provider: pr.Provider,
-		}, nil
-	}
-
-	return resolvedString{}, nil
+	return resolvedRunID{value: pr.Var.Raw, origin: string(pr.Provider)}, nil
 }
 
 const maxDisplayRunIDRunes = 48
@@ -136,32 +110,23 @@ func formatRunIDError(id string) string {
 	return strconv.Quote(id)
 }
 
-func runIDNote(r resolvedString) string {
-	if !r.set || r.value == "" {
+func runIDNote(r resolvedRunID) string {
+	if r.value == "" {
 		return ""
 	}
-
-	switch r.source {
-	case sourceFlag:
+	if r.origin == "" {
 		return fmt.Sprintf(", run %s", formatRunIDInfo(r.value))
-	case sourceBunpoEnv:
-		return fmt.Sprintf(", run %s (from %s)", formatRunIDInfo(r.value), r.envVar.Name)
-	case sourceProvider:
-		return fmt.Sprintf(", run %s (from %s)", formatRunIDInfo(r.value), r.provider)
-	default:
-		return ""
 	}
+	return fmt.Sprintf(", run %s (from %s)", formatRunIDInfo(r.value), r.origin)
 }
 
 type resolvedSpeeds struct {
-	values []split.Speed
-	set    bool
-	source sourceKind
+	values  []split.Speed
+	fromEnv bool
 }
 
 func resolveSpeeds(flagSet bool, flagVal string, env ci.Env, tot resolvedInt) (resolvedSpeeds, error) {
 	var raw string
-	var src sourceKind
 	var label string
 
 	switch {
@@ -169,10 +134,10 @@ func resolveSpeeds(flagSet bool, flagVal string, env ci.Env, tot resolvedInt) (r
 		if flagVal == "" {
 			return resolvedSpeeds{}, fmt.Errorf("--speeds must not be empty")
 		}
-		raw, src, label = flagVal, sourceFlag, "--speeds"
+		raw, label = flagVal, "--speeds"
 
 	case env.BunpoSpeeds.Set:
-		raw, src, label = env.BunpoSpeeds.Raw, sourceBunpoEnv, ci.EnvSpeeds
+		raw, label = env.BunpoSpeeds.Raw, ci.EnvSpeeds
 
 	default:
 		return resolvedSpeeds{}, nil
@@ -188,23 +153,18 @@ func resolveSpeeds(flagSet bool, flagVal string, env ci.Env, tot resolvedInt) (r
 			label, len(vals), plural(len(vals), "value", "values"), tot.label())
 	}
 
-	return resolvedSpeeds{
-		values: vals,
-		set:    true,
-		source: src,
-	}, nil
+	return resolvedSpeeds{values: vals, fromEnv: !flagSet}, nil
 }
 
-func speedsNote(r resolvedSpeeds, speeds []split.Speed) string {
-	if !r.set || len(speeds) == 0 {
+func speedsNote(r resolvedSpeeds, p split.Plan) string {
+	if p.DefaultSpeeds() {
 		return ""
 	}
 
-	formatted := split.FormatSpeeds(speeds)
-	if r.source == sourceBunpoEnv {
+	formatted := split.FormatSpeeds(p.Speeds)
+	if r.fromEnv {
 		return fmt.Sprintf(", speeds %s (from %s)", formatted, ci.EnvSpeeds)
 	}
-
 	return fmt.Sprintf(", speeds %s", formatted)
 }
 
@@ -223,106 +183,58 @@ func resolveTotal(flagSet bool, flagVal int, env ci.Env, allowProvider bool, max
 			return resolvedInt{}, fmt.Errorf("--total must be from 1 to %d", maxMachines)
 		}
 
-		return resolvedInt{
-			value:    flagVal,
-			set:      true,
-			source:   sourceFlag,
-			flagName: "--total",
-		}, nil
+		return resolvedInt{value: flagVal, source: sourceFlag, flagName: "--total"}, nil
 	}
 
-	if env.BunpoTotal.Set {
-		if env.BunpoTotal.Err != nil {
-			return resolvedInt{}, env.BunpoTotal.Err
-		}
-
-		return resolvedInt{
-			value:  env.BunpoTotal.Value,
-			set:    true,
-			source: sourceBunpoEnv,
-			envVar: env.BunpoTotal,
-		}, nil
+	if v := env.BunpoTotal; v.Set {
+		return resolvedInt{value: v.Value, source: sourceBunpoEnv, envVar: v}, v.Err
+	}
+	if !allowProvider {
+		return resolvedInt{}, nil
 	}
 
-	if allowProvider {
-		shard, ok, err := env.ProviderShard()
-		if err != nil {
-			return resolvedInt{}, err
-		}
-
-		if ok {
-			return resolvedInt{
-				value:    shard.Total.Value,
-				set:      true,
-				source:   sourceProvider,
-				envVar:   shard.Total,
-				provider: shard.Provider,
-			}, nil
-		}
+	shard, ok, err := env.ProviderShard()
+	if err != nil || !ok {
+		return resolvedInt{}, err
 	}
-
-	return resolvedInt{}, nil
+	return resolvedInt{value: shard.Total.Value, source: sourceProvider, envVar: shard.Total, provider: shard.Provider}, nil
 }
 
-func resolveIndex(flagSet bool, flagVal int, env ci.Env, allowProvider bool, maxMachines int) (resolvedInt, error) {
+func resolveIndex(flagSet bool, flagVal int, env ci.Env, maxMachines int) (resolvedInt, error) {
 	if flagSet {
 		if flagVal < 0 || flagVal >= maxMachines {
 			return resolvedInt{}, fmt.Errorf("--index must be from 0 to %d", maxMachines-1)
 		}
-
-		return resolvedInt{
-			value:    flagVal,
-			set:      true,
-			source:   sourceFlag,
-			flagName: "--index",
-		}, nil
+		return resolvedInt{value: flagVal, source: sourceFlag, flagName: "--index"}, nil
 	}
 
-	if env.BunpoIndex.Set {
-		if env.BunpoIndex.Err != nil {
-			return resolvedInt{}, env.BunpoIndex.Err
-		}
-
-		return resolvedInt{
-			value:  env.BunpoIndex.Value,
-			set:    true,
-			source: sourceBunpoEnv,
-			envVar: env.BunpoIndex,
-		}, nil
-	}
-
-	if allowProvider {
-		shard, ok, err := env.ProviderShard()
-		if err != nil {
-			return resolvedInt{}, err
-		}
-
-		if ok {
-			return resolvedInt{
-				value:    shard.Index.Value,
-				set:      true,
-				source:   sourceProvider,
-				envVar:   shard.Index,
-				provider: shard.Provider,
-			}, nil
-		}
-	}
-
-	return resolvedInt{}, nil
-}
-
-func checkProviderTotalMismatch(idx, tot resolvedInt, env ci.Env) error {
-	if idx.source != sourceProvider || !tot.set || tot.source == sourceProvider {
-		return nil
+	if v := env.BunpoIndex; v.Set {
+		return resolvedInt{value: v.Value, source: sourceBunpoEnv, envVar: v}, v.Err
 	}
 
 	shard, ok, err := env.ProviderShard()
-	if err != nil || !ok || shard.Total.Value == tot.value {
-		return nil
+	if err != nil || !ok {
+		return resolvedInt{}, err
+	}
+	return resolvedInt{value: shard.Index.Value, source: sourceProvider, envVar: shard.Index, provider: shard.Provider}, nil
+}
+
+func mismatchedShard(idx, tot resolvedInt, env ci.Env) (ci.ProviderShard, bool) {
+	if idx.source != sourceProvider || !tot.isSet() || tot.source == sourceProvider {
+		return ci.ProviderShard{}, false
 	}
 
-	return fmt.Errorf("%s runs %d parallel jobs (%s=%s) but %s",
-		shard.Provider, shard.Total.Value, shard.Total.Name, shard.Total.Raw, tot.label())
+	// resolveIndex already validated this provider's shard.
+	shard, ok, err := env.ProviderShard()
+	return shard, err == nil && ok && shard.Total.Value != tot.value
+}
+
+func checkProviderTotalMismatch(idx, tot resolvedInt, env ci.Env) error {
+	if shard, mismatch := mismatchedShard(idx, tot, env); mismatch {
+		return fmt.Errorf("%s runs %d parallel jobs (%s=%s) but %s",
+			shard.Provider, shard.Total.Value, shard.Total.Name, shard.Total.Raw, tot.label())
+	}
+	return nil
 }
 
 func indexOrigin(idx resolvedInt) string {
@@ -367,14 +279,14 @@ func sourceNote(idx, tot resolvedInt) string {
 		return fmt.Sprintf(" (index from %s, total from %s)", indexOrigin(idx), totalOrigin(tot))
 
 	case idxEnv:
-		if tot.set {
+		if tot.isSet() {
 			return fmt.Sprintf(" (index from %s)", indexOrigin(idx))
 		}
 
 		return fmt.Sprintf(" (from %s)", indexOrigin(idx))
 
 	default:
-		if idx.set {
+		if idx.isSet() {
 			return fmt.Sprintf(" (total from %s)", totalOrigin(tot))
 		}
 
@@ -396,33 +308,23 @@ func missingFlagHint(cmd string, p ci.Provider) string {
 		}
 	}
 
-	if cmd == "record" {
-		switch p {
-		case ci.ProviderGitHub:
-			return "on GitHub Actions, set BUNPO_INDEX: ${{ strategy.job-index }} in the job env, or pass --index"
-		case ci.ProviderForgejo, ci.ProviderGitea:
-			return fmt.Sprintf("on %s, set BUNPO_INDEX in the job env, or pass --index", p)
-		case ci.ProviderGitLab:
-			return `on GitLab CI, add "parallel: N" to the job, set BUNPO_INDEX, or pass --index`
-		case ci.ProviderBuildkite:
-			return `on Buildkite, add "parallelism: N" to the step, set BUNPO_INDEX, or pass --index`
-		default:
-			return "pass --index or set BUNPO_INDEX"
+	if cmd == "record" || cmd == "queue" {
+		name, flag, field := ci.EnvIndex, "--index", "job-index"
+		if cmd == "queue" {
+			name, flag, field = ci.EnvTotal, "--total", "job-total"
 		}
-	}
 
-	if cmd == "queue" {
 		switch p {
 		case ci.ProviderGitHub:
-			return "on GitHub Actions, set BUNPO_TOTAL: ${{ strategy.job-total }} in the job env, or pass --total"
+			return fmt.Sprintf("on GitHub Actions, set %s: ${{ strategy.%s }} in the job env, or pass %s", name, field, flag)
 		case ci.ProviderForgejo, ci.ProviderGitea:
-			return fmt.Sprintf("on %s, set BUNPO_TOTAL in the job env, or pass --total", p)
+			return fmt.Sprintf("on %s, set %s in the job env, or pass %s", p, name, flag)
 		case ci.ProviderGitLab:
-			return `on GitLab CI, add "parallel: N" to the job, set BUNPO_TOTAL, or pass --total`
+			return fmt.Sprintf(`on GitLab CI, add "parallel: N" to the job, set %s, or pass %s`, name, flag)
 		case ci.ProviderBuildkite:
-			return `on Buildkite, add "parallelism: N" to the step, set BUNPO_TOTAL, or pass --total`
+			return fmt.Sprintf(`on Buildkite, add "parallelism: N" to the step, set %s, or pass %s`, name, flag)
 		default:
-			return "pass --total or set BUNPO_TOTAL"
+			return fmt.Sprintf("pass %s or set %s", flag, name)
 		}
 	}
 

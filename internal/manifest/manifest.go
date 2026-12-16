@@ -203,7 +203,7 @@ func DecodeRunReport(data []byte) (RunReport, error) {
 	var firstBadID string
 	var firstErr error
 	for id, o := range raw.Tests {
-		if err := jsonfile.Require(fmt.Sprintf("run report test %q", id),
+		if err := jsonfile.RequireTest("run report", id,
 			jsonfile.Member{Name: "timed", Present: o.Timed != nil},
 			jsonfile.Member{Name: "ms", Present: o.MS != nil}); err != nil {
 			if firstErr == nil || id < firstBadID {

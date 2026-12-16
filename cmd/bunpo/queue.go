@@ -19,7 +19,6 @@ import (
 	"github.com/nuggocto/bunpo/internal/queue"
 	"github.com/nuggocto/bunpo/internal/queueapi"
 	"github.com/nuggocto/bunpo/internal/queuerunner"
-	"github.com/nuggocto/bunpo/internal/split"
 )
 
 type stringList []string
@@ -73,10 +72,7 @@ func cmdQueue(queueURL string, args []string, stdin io.Reader, stdout io.Writer,
 	totalFlag := fs.decimal("total", "number of parallel machines in worker mode (from BUNPO_TOTAL or CI env if unset)")
 	var reportPaths stringList
 	fs.Var(&reportPaths, "report", "test report path written by the command (repeatable, required in worker mode)")
-	format := fs.String("format", "junit", `"junit" for JUnit XML, or "lines" for two-column timings`)
-	fileFrom := fs.String("file-from", "file", `where JUnit reports keep each test's file: "file", "classname" or "suite"`)
-	caseFrom := fs.String("case-from", "", `match JUnit test cases in split files as file::name ("name" only, requires --format junit)`)
-	prefix := fs.String("path-prefix", "", "directory to put before every path in the reports")
+	opts := fs.reportFlags(`"junit" for JUnit XML, or "lines" for two-column timings`)
 	leaseTTL := fs.Duration("lease-ttl", time.Duration(queue.DefaultLeaseTTLMS)*time.Millisecond, "lease TTL duration (minimum enforced by server)")
 	buildTimeout := fs.Duration("build-timeout", time.Duration(queue.DefaultBuildTimeoutMS)*time.Millisecond, "build deadline duration")
 	maxAttempts := fs.Int("max-attempts", queue.DefaultMaxAttempts, "maximum attempts per test (1 to 10)")
@@ -166,60 +162,34 @@ func cmdQueue(queueURL string, args []string, stdin io.Reader, stdout io.Writer,
 		return fs.fail("%v", err)
 	}
 
-	if !tot.set {
+	if !tot.isSet() {
 		return fs.fail("--total is required; %s", missingFlagHint("queue", env.Recognized))
 	}
 
-	var idx resolvedInt
-	var droppedProviderIndexMsg string
-	if visited["index"] || env.BunpoIndex.Set {
-		idx, err = resolveIndex(visited["index"], *indexFlag, env, false, queue.MaxMachines)
-		if err != nil {
-			return fs.fail("%v", err)
-		}
-	} else {
-		shard, ok, err := env.ProviderShard()
-		if err != nil {
-			return fs.fail("%v", err)
-		}
-
-		if ok {
-			// An explicit --total / BUNPO_TOTAL wins in worker mode so mixed
-			// fleets (e.g. separate x64 and ARM64 parallel jobs) can share one
-			// build; drop the provider's local index because it collides across
-			// sub-fleets.
-			if tot.source != sourceProvider && tot.value != shard.Total.Value {
-				droppedProviderIndexMsg = fmt.Sprintf(
-					"ignoring %s machine index (%s=%s differs from %s)",
-					shard.Provider, shard.Total.Name, shard.Total.Raw, tot.label(),
-				)
-			} else {
-				idx = resolvedInt{
-					value:    shard.Index.Value,
-					set:      true,
-					source:   sourceProvider,
-					envVar:   shard.Index,
-					provider: shard.Provider,
-				}
-			}
-		}
+	idx, err := resolveIndex(visited["index"], *indexFlag, env, queue.MaxMachines)
+	if err != nil {
+		return fs.fail("%v", err)
 	}
 
-	src, ok := fileSources[*fileFrom]
-	switch {
-	case len(reportPaths) == 0:
+	// Mixed fleets can share a build with an explicit combined total.
+	// Drop the provider's local index because it collides across fleets.
+	var droppedProviderIndexMsg string
+	if shard, mismatch := mismatchedShard(idx, tot, env); mismatch {
+		droppedProviderIndexMsg = fmt.Sprintf("ignoring %s machine index (%s=%s differs from %s)",
+			shard.Provider, shard.Total.Name, shard.Total.Raw, tot.label())
+		idx = resolvedInt{}
+	}
+
+	if len(reportPaths) == 0 {
 		return fs.fail("at least one --report path is required")
-	case *format != "junit" && *format != "lines":
-		return fs.fail(`--format must be "junit" or "lines"`)
-	case !ok:
-		return fs.fail(`--file-from must be "file", "classname" or "suite"`)
-	case *caseFrom != "" && *caseFrom != "name":
-		return fs.fail(`--case-from must be "name"`)
-	case *caseFrom != "" && *format != "junit":
-		return fs.fail(`--case-from can only be used with --format junit`)
-	case *leaseTTL <= 0 || leaseTTL.Milliseconds() <= 0:
+	}
+	if err := opts.validateFormat(fs); err != nil {
+		return err
+	}
+	switch {
+	case leaseTTL.Milliseconds() <= 0:
 		return fs.fail("--lease-ttl must be positive")
-	case *buildTimeout <= 0 || buildTimeout.Milliseconds() <= 0:
+	case buildTimeout.Milliseconds() <= 0:
 		return fs.fail("--build-timeout must be positive")
 	case *maxAttempts < 1 || *maxAttempts > queue.MaxAttemptsLimit:
 		return fs.fail("--max-attempts must be from 1 to %d", queue.MaxAttemptsLimit)
@@ -229,13 +199,8 @@ func cmdQueue(queueURL string, args []string, stdin io.Reader, stdout io.Writer,
 		return fs.fail("test command is required after --")
 	}
 
-	if *prefix != "" {
-		if _, _, isCase := split.SplitCaseID(*prefix); isCase {
-			return fs.fail(`invalid --path-prefix: must not contain "::"`)
-		}
-		if _, err := split.Canonical(*prefix, pathStyle()); err != nil {
-			return fs.fail("invalid --path-prefix: %v", err)
-		}
+	if err := opts.validatePrefix(fs); err != nil {
+		return err
 	}
 
 	tok := getenv("BUNPO_QUEUE_TOKEN")
@@ -270,12 +235,10 @@ func cmdQueue(queueURL string, args []string, stdin io.Reader, stdout io.Writer,
 	}
 
 	ids := inv.IDs()
-	durations := timings.Durations()
 	preds := make([]*int64, len(ids))
 	for i, id := range ids {
-		if ms, ok := durations[id]; ok {
-			v := ms
-			preds[i] = &v
+		if ms, ok := timings.Duration(id); ok {
+			preds[i] = new(ms)
 		}
 	}
 
@@ -284,7 +247,7 @@ func cmdQueue(queueURL string, args []string, stdin io.Reader, stdout io.Writer,
 	}
 
 	if idx.fromEnv() || tot.fromEnv() {
-		if idx.set {
+		if idx.isSet() {
 			con.info("using machine %d of %d%s", idx.value, tot.value, sourceNote(idx, tot))
 		} else {
 			con.info("using %d %s%s", tot.value, plural(tot.value, "machine", "machines"), sourceNote(resolvedInt{}, tot))
@@ -292,18 +255,13 @@ func cmdQueue(queueURL string, args []string, stdin io.Reader, stdout io.Writer,
 	}
 
 	var machineIdx *int
-	if idx.set {
-		v := idx.value
-		machineIdx = &v
+	if idx.isSet() {
+		machineIdx = new(idx.value)
 	}
 
-	opts := reportOptions{
-		requireEntries: true,
-		format:         *format,
-		src:            src,
-		caseFrom:       *caseFrom,
-		prefix:         *prefix,
-		splitFiles:     splitFileSet(ids),
+	opts.requireEntries = true
+	if opts.caseFrom == "name" {
+		opts.splitFiles = splitFileSet(ids)
 	}
 	verdict, err := queuerunner.Run(ctx, queuerunner.RunConfig{
 		Client:       client,
@@ -321,9 +279,9 @@ func cmdQueue(queueURL string, args []string, stdin io.Reader, stdout io.Writer,
 		Dir:           *dir,
 		Command:       fs.Args(),
 		ReportPaths:   reportPaths,
-		Format:        *format,
+		Format:        opts.format,
 		ReadReports: func(paths []string) (map[string]junit.File, error) {
-			return readReports(paths, opts)
+			return readReports(paths, *opts)
 		},
 		Stdout:  stdout,
 		Stderr:  con.w,
@@ -365,7 +323,7 @@ func formatQueueRunError(err error) error {
 	return checkFailed("%v", err)
 }
 
-func runQueueStatus(ctx context.Context, client *queueapi.Client, buildID, dir string, runID resolvedString, con *console, getenv func(string) string) error {
+func runQueueStatus(ctx context.Context, client *queueapi.Client, buildID, dir string, runID resolvedRunID, con *console, getenv func(string) string) error {
 	root, err := openDir(dir, true)
 	if err != nil {
 		return err

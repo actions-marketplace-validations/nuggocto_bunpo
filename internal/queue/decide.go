@@ -544,6 +544,11 @@ func leaseResponseFromLease(s *State, lease *Lease, deadlineMS int64) LeaseRespo
 
 func selectBatch(s *State, ov *expiryOverlay) []int {
 	maxBatch := s.Config.MaxBatch
+	// With a cap of one, pending time cannot affect the first choice.
+	// Expiry only adds retries, which follow all first attempts.
+	if maxBatch == 1 && s.FirstUnleased < len(s.DealOrder) {
+		return []int{s.DealOrder[s.FirstUnleased]}
+	}
 
 	// No batch takes more than maxBatch first attempts, so only the first
 	// maxBatch in deal order are kept. remainingMS and totalPending still
@@ -646,30 +651,39 @@ func computeWaitMS(s *State, ov *expiryOverlay, now int64) int64 {
 	return max(minWait, min(wait, maxWait))
 }
 
+func (s *State) runnerLease(runnerID string, leaseID int64) (*Lease, error) {
+	if !s.Initialized {
+		return nil, &Error{HTTPStatus: 404, Code: ErrCodeBuildNotFound, Message: "build not initialized"}
+	}
+
+	if !ValidRunnerID(runnerID) {
+		return nil, errInvalid("invalid runner_id %q", runnerID)
+	}
+
+	if leaseID < 1 || leaseID > int64(len(s.Leases)) {
+		return nil, &Error{HTTPStatus: 400, Code: ErrCodeUnknownLease, Message: fmt.Sprintf("unknown lease_id %d", leaseID)}
+	}
+
+	lease := &s.Leases[leaseID-1]
+	if lease.RunnerID != runnerID {
+		return nil, &Error{
+			HTTPStatus: 400,
+			Code:       ErrCodeRunnerMismatch,
+			Message:    fmt.Sprintf("lease %d belongs to another runner", leaseID),
+		}
+	}
+
+	return lease, nil
+}
+
 // DecideHeartbeat decides a heartbeat without mutating s.
 //
 // Healthy heartbeats return zero events and Held=true with the new in-memory
 // DeadlineMS; the caller applies it via State.ExtendLease.
 func DecideHeartbeat(s *State, nowMS int64, cmd HeartbeatCommand) ([]Event, HeartbeatResponse, error) {
-	if !s.Initialized {
-		return nil, HeartbeatResponse{}, &Error{HTTPStatus: 404, Code: ErrCodeBuildNotFound, Message: "build not initialized"}
-	}
-
-	if !ValidRunnerID(cmd.RunnerID) {
-		return nil, HeartbeatResponse{}, errInvalid("invalid runner_id %q", cmd.RunnerID)
-	}
-
-	if cmd.LeaseID < 1 || cmd.LeaseID > int64(len(s.Leases)) {
-		return nil, HeartbeatResponse{}, &Error{HTTPStatus: 400, Code: ErrCodeUnknownLease, Message: fmt.Sprintf("unknown lease_id %d", cmd.LeaseID)}
-	}
-
-	lease := &s.Leases[cmd.LeaseID-1]
-	if lease.RunnerID != cmd.RunnerID {
-		return nil, HeartbeatResponse{}, &Error{
-			HTTPStatus: 400,
-			Code:       ErrCodeRunnerMismatch,
-			Message:    fmt.Sprintf("lease %d belongs to another runner", cmd.LeaseID),
-		}
+	lease, err := s.runnerLease(cmd.RunnerID, cmd.LeaseID)
+	if err != nil {
+		return nil, HeartbeatResponse{}, err
 	}
 
 	now := max(nowMS, s.LastSeenMS)
@@ -696,25 +710,9 @@ func DecideHeartbeat(s *State, nowMS int64, cmd HeartbeatCommand) ([]Event, Hear
 
 // DecideReport decides an all-or-nothing batch report without mutating s.
 func DecideReport(s *State, nowMS int64, cmd ReportCommand) ([]Event, ReportResponse, error) {
-	if !s.Initialized {
-		return nil, ReportResponse{}, &Error{HTTPStatus: 404, Code: ErrCodeBuildNotFound, Message: "build not initialized"}
-	}
-
-	if !ValidRunnerID(cmd.RunnerID) {
-		return nil, ReportResponse{}, errInvalid("invalid runner_id %q", cmd.RunnerID)
-	}
-
-	if cmd.LeaseID < 1 || cmd.LeaseID > int64(len(s.Leases)) {
-		return nil, ReportResponse{}, &Error{HTTPStatus: 400, Code: ErrCodeUnknownLease, Message: fmt.Sprintf("unknown lease_id %d", cmd.LeaseID)}
-	}
-
-	lease := &s.Leases[cmd.LeaseID-1]
-	if lease.RunnerID != cmd.RunnerID {
-		return nil, ReportResponse{}, &Error{
-			HTTPStatus: 400,
-			Code:       ErrCodeRunnerMismatch,
-			Message:    fmt.Sprintf("lease %d belongs to another runner", cmd.LeaseID),
-		}
+	lease, err := s.runnerLease(cmd.RunnerID, cmd.LeaseID)
+	if err != nil {
+		return nil, ReportResponse{}, err
 	}
 
 	if len(cmd.Results) != len(lease.Attempts) {
@@ -774,11 +772,10 @@ func DecideReport(s *State, nowMS int64, cmd ReportCommand) ([]Event, ReportResp
 		t := &s.Tests[res.TestIndex]
 		att := &t.Attempts[res.Generation-1]
 		var disp Disposition
-		persist := false
 
 		switch {
 		case att.Status.HasReportedOutcome():
-			if att.Status == outcomeToAttemptStatus(res.Outcome) && att.Timed == res.Timed && att.DurationMS == res.DurationMS {
+			if att.Status == AttemptStatus(res.Outcome) && att.Timed == res.Timed && att.DurationMS == res.DurationMS {
 				disp = DispositionDuplicate
 			} else {
 				disp = DispositionConflict
@@ -788,7 +785,6 @@ func DecideReport(s *State, nowMS int64, cmd ReportCommand) ([]Event, ReportResp
 
 		case leaseActive && res.Generation == t.Generation && ov.testStatus(s, res.TestIndex) == StatusLeased && t.ActiveLeaseID == cmd.LeaseID:
 			disp = DispositionAccepted
-			persist = true
 			counts.Leased--
 			switch res.Outcome {
 			case OutcomePassed:
@@ -810,31 +806,21 @@ func DecideReport(s *State, nowMS int64, cmd ReportCommand) ([]Event, ReportResp
 			allAccepted = false
 		}
 
-		if disp == DispositionConflict || disp == DispositionStale {
-			rec := HistoryRecord{
-				AttemptID:   FormatAttemptID(res.TestIndex, res.Generation),
-				Generation:  res.Generation,
-				LeaseID:     cmd.LeaseID,
-				RunnerID:    cmd.RunnerID,
-				Outcome:     res.Outcome,
-				Timed:       res.Timed,
-				DurationMS:  res.DurationMS,
-				Disposition: disp,
-			}
-			if len(t.History) < MaxTestHistory && !hasHistoryRecord(t.History, rec) {
-				persist = true
-			}
+		result := ReportedAttempt{
+			TestIndex:   res.TestIndex,
+			Generation:  res.Generation,
+			Outcome:     res.Outcome,
+			Timed:       res.Timed,
+			DurationMS:  res.DurationMS,
+			Disposition: disp,
 		}
-
-		if persist {
-			stored = append(stored, ReportedAttempt{
-				TestIndex:   res.TestIndex,
-				Generation:  res.Generation,
-				Outcome:     res.Outcome,
-				Timed:       res.Timed,
-				DurationMS:  res.DurationMS,
-				Disposition: disp,
-			})
+		switch disp {
+		case DispositionAccepted:
+			stored = append(stored, result)
+		case DispositionConflict, DispositionStale:
+			if len(t.History) < MaxTestHistory && !hasHistoryRecord(t.History, lease, result) {
+				stored = append(stored, result)
+			}
 		}
 
 		disps[i] = ReportDisposition{

@@ -311,3 +311,22 @@ func TestSubFileTimingsAndMergeOverlap(t *testing.T) {
 		t.Fatalf("Merge overlap error = %v; want ErrInvalidReport", err)
 	}
 }
+
+func BenchmarkDecodeTimings(b *testing.B) {
+	f := timing.File{Run: 1, Tests: make(map[string]timing.Entry, 50_000)}
+	for i := range 50_000 {
+		id := fmt.Sprintf("tests/test_%06d.py", i)
+		f.Tests[id] = timing.Entry{Samples: []int64{100, 52, 500, 186, 72}, LastSeen: 1}
+	}
+	data, err := timing.Encode(f)
+	if err != nil {
+		b.Fatal(err)
+	}
+
+	b.ReportAllocs()
+	for b.Loop() {
+		if _, err := timing.Decode(data); err != nil {
+			b.Fatal(err)
+		}
+	}
+}

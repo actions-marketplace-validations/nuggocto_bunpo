@@ -330,6 +330,14 @@ func (s *State) applyLeased(atMS int64, d *LeasedData) error {
 		s.Counts.Leased++
 	}
 
+	// Generations never decrease. Advancing on apply also rebuilds the
+	// cursor on replay, without assuming the log leased tests in order.
+	if s.Config.MaxBatch == 1 {
+		for s.FirstUnleased < len(s.DealOrder) && s.Tests[s.DealOrder[s.FirstUnleased]].Generation > 0 {
+			s.FirstUnleased++
+		}
+	}
+
 	return nil
 }
 
@@ -402,17 +410,7 @@ func (s *State) applyReported(atMS int64, d *ReportedData) error {
 				return fmt.Errorf("test %d history is already full", res.TestIndex)
 			}
 
-			rec := HistoryRecord{
-				AttemptID:   FormatAttemptID(res.TestIndex, res.Generation),
-				Generation:  res.Generation,
-				LeaseID:     d.LeaseID,
-				RunnerID:    d.RunnerID,
-				Outcome:     res.Outcome,
-				Timed:       res.Timed,
-				DurationMS:  res.DurationMS,
-				Disposition: res.Disposition,
-			}
-			if hasHistoryRecord(t.History, rec) {
+			if hasHistoryRecord(t.History, lease, res) {
 				return fmt.Errorf("duplicate %s history record for test %d", res.Disposition, res.TestIndex)
 			}
 		default:
@@ -429,7 +427,7 @@ func (s *State) applyReported(atMS int64, d *ReportedData) error {
 		switch res.Disposition {
 		case DispositionAccepted:
 			att := &t.Attempts[res.Generation-1]
-			att.Status = outcomeToAttemptStatus(res.Outcome)
+			att.Status = AttemptStatus(res.Outcome)
 			att.Timed = res.Timed
 			att.DurationMS = res.DurationMS
 			att.FinishedAtMS = atMS
@@ -498,11 +496,11 @@ func (s *State) applyReported(atMS int64, d *ReportedData) error {
 	return nil
 }
 
-func hasHistoryRecord(history []HistoryRecord, rec HistoryRecord) bool {
+func hasHistoryRecord(history []HistoryRecord, lease *Lease, rec ReportedAttempt) bool {
 	for _, h := range history {
 		if h.Generation == rec.Generation &&
-			h.LeaseID == rec.LeaseID &&
-			h.RunnerID == rec.RunnerID &&
+			h.LeaseID == lease.LeaseID &&
+			h.RunnerID == lease.RunnerID &&
 			h.Outcome == rec.Outcome &&
 			h.Timed == rec.Timed &&
 			h.DurationMS == rec.DurationMS &&
@@ -715,17 +713,4 @@ func validateReportValues(outcome Outcome, timed bool, durationMS int64) error {
 	}
 
 	return nil
-}
-
-func outcomeToAttemptStatus(o Outcome) AttemptStatus {
-	switch o {
-	case OutcomePassed:
-		return AttemptPassed
-	case OutcomeFailed:
-		return AttemptFailed
-	case OutcomeSkipped:
-		return AttemptSkipped
-	default:
-		return AttemptError
-	}
 }

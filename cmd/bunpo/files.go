@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/nuggocto/bunpo/internal/atomicfile"
 	"github.com/nuggocto/bunpo/internal/diagnostic"
 	"github.com/nuggocto/bunpo/internal/split"
 	"github.com/nuggocto/bunpo/internal/timing"
@@ -83,35 +84,8 @@ func readBounded(r io.Reader, max int) ([]byte, error) {
 	return data, nil
 }
 
-// writeFile writes to a temporary file and renames it over name, so a
-// failed write leaves the old file intact.
-func writeFile(root *os.Root, name string, data []byte) (err error) {
-	tmp := fmt.Sprintf(".%s.%d.tmp", name, rand.Uint64())
-
-	f, err := root.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
-	if err != nil {
-		return err
-	}
-	defer func() {
-		if err != nil {
-			f.Close()
-			root.Remove(tmp)
-		}
-	}()
-
-	if _, err = f.Write(data); err != nil {
-		return err
-	}
-
-	if err = f.Sync(); err != nil {
-		return err
-	}
-
-	if err = f.Close(); err != nil {
-		return err
-	}
-
-	return root.Rename(tmp, name)
+func writeFile(root *os.Root, name string, data []byte) error {
+	return atomicfile.Write(root, name, strconv.FormatUint(rand.Uint64(), 10), data)
 }
 
 // removeFile deletes name if it exists.

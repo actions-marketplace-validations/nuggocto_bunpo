@@ -1,6 +1,7 @@
 package queuerunner
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -13,6 +14,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/nuggocto/bunpo/internal/atomicfile"
 	"github.com/nuggocto/bunpo/internal/junit"
 	"github.com/nuggocto/bunpo/internal/manifest"
 	"github.com/nuggocto/bunpo/internal/queue"
@@ -487,38 +489,14 @@ func filteredChildEnv(env []string, testsFile string) []string {
 	return out
 }
 
-func writeBatchFile(root *os.Root, name string, attempts []queue.LeasedAttemptView, ent Entropy) (err error) {
-	var b strings.Builder
+func writeBatchFile(root *os.Root, name string, attempts []queue.LeasedAttemptView, ent Entropy) error {
+	var b bytes.Buffer
 	for _, a := range attempts {
 		b.WriteString(a.Test)
 		b.WriteByte('\n')
 	}
 
-	tmp := fmt.Sprintf(".%s.%s.tmp", name, ent.Hex16()[:8])
-	f, err := root.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
-	if err != nil {
-		return err
-	}
-	defer func() {
-		if err != nil {
-			f.Close()
-			root.Remove(tmp)
-		}
-	}()
-
-	if _, err = io.WriteString(f, b.String()); err != nil {
-		return err
-	}
-
-	if err = f.Sync(); err != nil {
-		return err
-	}
-
-	if err = f.Close(); err != nil {
-		return err
-	}
-
-	return root.Rename(tmp, name)
+	return atomicfile.Write(root, name, ent.Hex16()[:8], b.Bytes())
 }
 
 func removeReportFiles(paths []string) error {

@@ -80,6 +80,17 @@ func Require(kind string, members ...Member) error {
 	return nil
 }
 
+// RequireTest quotes the test identifier only on error. Timing caches and
+// run reports can contain hundreds of thousands of valid entries.
+func RequireTest(kind, id string, members ...Member) error {
+	for _, m := range members {
+		if !m.Present {
+			return Require(fmt.Sprintf("%s test %q", kind, id), m)
+		}
+	}
+	return nil
+}
+
 // Encode sorts map keys, so the same value always gives the same bytes.
 func Encode(kind string, v any, maxBytes int) ([]byte, error) {
 	data, err := json.Marshal(v, json.Deterministic(true))

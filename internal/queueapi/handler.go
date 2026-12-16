@@ -445,18 +445,7 @@ func (h *Handler) handleLease(w http.ResponseWriter, r *http.Request, buildID st
 	}
 
 	entry.mu.Unlock()
-
-	if persistErr != nil {
-		writeAPIError(w, persistErr)
-		return
-	}
-
-	if err != nil {
-		writeQueueError(w, err)
-		return
-	}
-
-	writeJSON(w, http.StatusOK, LeaseResponse{Version: queue.ProtocolVersion, LeaseResponse: resp})
+	writeDecision(w, persistErr, err, LeaseResponse{Version: queue.ProtocolVersion, LeaseResponse: resp})
 }
 
 func (h *Handler) handleHeartbeat(w http.ResponseWriter, r *http.Request, buildID string) {
@@ -493,18 +482,7 @@ func (h *Handler) handleHeartbeat(w http.ResponseWriter, r *http.Request, buildI
 	}
 
 	entry.mu.Unlock()
-
-	if persistErr != nil {
-		writeAPIError(w, persistErr)
-		return
-	}
-
-	if err != nil {
-		writeQueueError(w, err)
-		return
-	}
-
-	writeJSON(w, http.StatusOK, HeartbeatResponse{Version: queue.ProtocolVersion, HeartbeatResponse: resp})
+	writeDecision(w, persistErr, err, HeartbeatResponse{Version: queue.ProtocolVersion, HeartbeatResponse: resp})
 }
 
 func (h *Handler) handleReport(w http.ResponseWriter, r *http.Request, buildID string) {
@@ -563,18 +541,7 @@ func (h *Handler) handleReport(w http.ResponseWriter, r *http.Request, buildID s
 	events, resp, err := queue.DecideReport(entry.state, now, cmd)
 	persistErr := h.persistAndApply(r.Context(), buildID, entry, events)
 	entry.mu.Unlock()
-
-	if persistErr != nil {
-		writeAPIError(w, persistErr)
-		return
-	}
-
-	if err != nil {
-		writeQueueError(w, err)
-		return
-	}
-
-	writeJSON(w, http.StatusOK, ReportResponse{Version: queue.ProtocolVersion, ReportResponse: resp})
+	writeDecision(w, persistErr, err, ReportResponse{Version: queue.ProtocolVersion, ReportResponse: resp})
 }
 
 func (h *Handler) handleStatus(w http.ResponseWriter, r *http.Request, buildID string) {
@@ -587,18 +554,7 @@ func (h *Handler) handleStatus(w http.ResponseWriter, r *http.Request, buildID s
 	events, resp, err := queue.DecideStatus(entry.state, h.clock())
 	persistErr := h.persistAndApply(r.Context(), buildID, entry, events)
 	entry.mu.Unlock()
-
-	if persistErr != nil {
-		writeAPIError(w, persistErr)
-		return
-	}
-
-	if err != nil {
-		writeQueueError(w, err)
-		return
-	}
-
-	writeJSON(w, http.StatusOK, StatusResponse{Version: queue.ProtocolVersion, StatusResponse: resp})
+	writeDecision(w, persistErr, err, StatusResponse{Version: queue.ProtocolVersion, StatusResponse: resp})
 }
 
 // pageParam reads a paging query parameter written as plain decimal digits,
@@ -689,18 +645,7 @@ func (h *Handler) handleListTests(w http.ResponseWriter, r *http.Request, buildI
 	events, resp, err := queue.DecideListTests(entry.state, h.clock(), cmd)
 	persistErr := h.persistAndApply(r.Context(), buildID, entry, events)
 	entry.mu.Unlock()
-
-	if persistErr != nil {
-		writeAPIError(w, persistErr)
-		return
-	}
-
-	if err != nil {
-		writeQueueError(w, err)
-		return
-	}
-
-	writeJSON(w, http.StatusOK, ListTestsResponse{Version: queue.ProtocolVersion, ListTestsResponse: resp})
+	writeDecision(w, persistErr, err, ListTestsResponse{Version: queue.ProtocolVersion, ListTestsResponse: resp})
 }
 
 func (h *Handler) handleListBuilds(w http.ResponseWriter, r *http.Request) {
@@ -1223,15 +1168,23 @@ func (h *Handler) getOrCreateBuildLocked(ctx context.Context, buildID string) (*
 	}
 }
 
+// A decision can emit events even on error. A failed append takes precedence.
+func writeDecision(w http.ResponseWriter, persistErr *APIError, decisionErr error, response any) {
+	switch {
+	case persistErr != nil:
+		writeAPIError(w, persistErr)
+	case decisionErr != nil:
+		writeQueueError(w, decisionErr)
+	default:
+		writeJSON(w, http.StatusOK, response)
+	}
+}
+
 func writeJSON(w http.ResponseWriter, status int, v any) {
 	data, err := json.Marshal(v, json.Deterministic(true))
 	if err != nil {
-		w.Header().Set("Content-Type", ContentTypeJSON)
-		w.Header().Set("Cache-Control", "no-store")
-		w.Header().Set("X-Content-Type-Options", "nosniff")
-		w.WriteHeader(http.StatusInternalServerError)
-		_, _ = w.Write([]byte(`{"version":1,"error":{"code":"internal_error","message":"failed to encode response"}}`))
-		return
+		status = http.StatusInternalServerError
+		data = []byte(`{"version":1,"error":{"code":"internal_error","message":"failed to encode response"}}`)
 	}
 
 	w.Header().Set("Content-Type", ContentTypeJSON)

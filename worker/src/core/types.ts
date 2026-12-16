@@ -78,17 +78,13 @@ export function effectiveLimits(lim?: Partial<Limits>): Limits {
 export type Verdict = "running" | "passed" | "failed" | "unresolved";
 export type TestStatus = "pending" | "leased" | "passed" | "failed" | "skipped" | "unresolved";
 export type Outcome = "passed" | "failed" | "skipped" | "error";
-export type AttemptStatus = "leased" | "expired" | "passed" | "failed" | "skipped" | "error";
+export type AttemptStatus = "leased" | "expired" | Outcome;
 export type Disposition = "accepted" | "duplicate" | "stale" | "conflict";
 export type LeaseStatus = "active" | "reported" | "expired";
 export type LeaseResponseStatus = "leased" | "wait" | "done";
 
 export function isValidOutcome(o: string): o is Outcome {
   return o === "passed" || o === "failed" || o === "skipped" || o === "error";
-}
-
-export function hasReportedOutcome(a: AttemptStatus): boolean {
-  return a === "passed" || a === "failed" || a === "skipped" || a === "error";
 }
 
 export interface Config {
@@ -219,6 +215,7 @@ export interface State {
   lastSeenMS: number;
   tests: TestState[];
   dealOrder: number[];
+  firstUnleased: number; // position in dealOrder for single-test batches
   counts: Counts;
   leases: Lease[];
   activeLeases: number[];
@@ -247,6 +244,7 @@ export function newState(lim?: Partial<Limits>): State {
     lastSeenMS: 0,
     tests: [],
     dealOrder: [],
+    firstUnleased: 0,
     counts: {
       total: 0,
       pending: 0,

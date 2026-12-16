@@ -508,6 +508,15 @@ func TestRecord(t *testing.T) {
 		},
 
 		{
+			name:     "one unexpected file replaces a missing file",
+			assigned: []string{"a.py", "b.py"},
+			report:   "a.py 5\nother.py 5\n",
+			format:   "lines",
+			wantCode: 1,
+			wantMsg:  "1 file in the reports was not assigned to machine 0, so it may have run on two machines: other.py",
+		},
+
+		{
 			name:     "nothing in the report matches",
 			assigned: []string{"a.py"},
 			report:   "x.py 5\n",
