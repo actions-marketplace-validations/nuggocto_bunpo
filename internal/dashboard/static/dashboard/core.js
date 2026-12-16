@@ -92,6 +92,8 @@ export function createGuardedLoader(fetchJSON) {
       if (expectedGen !== gen) return { stale: true };
       try {
         const value = await fetchJSON(path);
+        // apiFetch returns null for an unreadable body. Retry before rendering or replacing a page.
+        if (value === null) throw new Error("Invalid JSON response");
         return expectedGen === gen ? { stale: false, ok: true, value } : { stale: true };
       } catch (error) {
         return expectedGen === gen ? { stale: false, ok: false, error } : { stale: true };
@@ -132,7 +134,7 @@ export async function fetchRefreshedPages(loader, gen, pathForCursor, pageCount)
     const res = await loader.fetch(pathForCursor(cursor), gen);
     if (res.stale || !loader.isCurrent(gen)) return { stale: true };
     if (!res.ok) return res;
-    const page = res.value || {};
+    const page = res.value;
     tests.push(...(page.tests || []));
     cursor = page.next_cursor ?? null;
     pagesLoaded++;
@@ -150,7 +152,8 @@ export async function refreshBuild(loader, gen, opts) {
   const st = stRes.value;
   if (onStatus) onStatus(st);
 
-  if (!manual && detailsLastSeenMS === st.last_seen_ms) {
+  // The final report can share a millisecond with the previous poll. Reload before polling stops.
+  if (!manual && st.verdict === "running" && detailsLastSeenMS === st.last_seen_ms) {
     return { stale: false, ok: true, value: { status: st, detailsLoaded: false, detailsLastSeenMS } };
   }
 

@@ -379,11 +379,14 @@ export class BuildDO extends DurableObject<Env> {
     const hadRetries = this.indexRetryAttempts > 0;
     this.ctx.waitUntil(
       this.trySyncIndex(nowMS).then(async (ok) => {
+        // A queued sync owns the latest state. Leave any existing retry alarm in place on failure.
+        if (this.indexSyncPending > 0) return;
+        const expected = this.expectedAlarmMS();
+        if (expected === null) return;
         if (ok && hadRetries) {
-          const expected = this.expectedAlarmMS();
-          if (expected !== null) {
-            await this.ctx.storage.setAlarm(expected);
-          }
+          await this.ctx.storage.setAlarm(expected);
+        } else if (!ok && this.indexRetryAttempts === 0) {
+          await this.scheduleIndexRetryAlarm(nowMS, expected);
         }
       }),
     );

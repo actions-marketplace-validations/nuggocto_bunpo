@@ -289,10 +289,17 @@ describe("dashboard pure core", () => {
     }
   });
 
-  it("retries details after a 503 even when status is already terminal and stops polling only once details load", async () => {
+  it("treats a null response as a fetch error before rendering status", async () => {
+    const loader = createGuardedLoader(async () => null);
+    const res = await fetchBuildInitial(loader, loader.current(), "b", "cursor=0", () => {
+      throw new Error("rendered an invalid status");
+    });
+    expect(res).toMatchObject({ stale: false, ok: false, error: expect.any(Error) });
+  });
+
+  it.each([1_000, 2_000])("retries final details after a 503 with the last running timestamp at %i ms", async (detailsLastSeenMS) => {
     let now = 50_000;
     let poll = pollStep(createPollState(), { type: "watch", verdict: "running", nowMS: now }).state;
-    let detailsLastSeenMS: number | null = 1_000;
     let detailsAttempts = 0;
 
     const terminalStatus = { verdict: "failed", last_seen_ms: 2_000 };
