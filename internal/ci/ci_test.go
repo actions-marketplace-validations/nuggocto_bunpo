@@ -313,21 +313,41 @@ func TestDetectRunIDErrorsAndValidation(t *testing.T) {
 		})
 	}
 
-	for _, good := range []string{strings.Repeat("x", timing.MaxRunIDBytes), "jenkins-日本語 build-42"} {
-		if err := ci.ValidateRunID(good); err != nil {
-			t.Fatalf("ValidateRunID(%q) = %v; want nil", good, err)
-		}
+	valid := []struct{ name, raw string }{
+		{"at byte limit", strings.Repeat("x", timing.MaxRunIDBytes)},
+		{"Unicode and spaces", "jenkins-日本語 build-42"},
+	}
+
+	for _, tc := range valid {
+		t.Run("ValidateRunID/"+tc.name, func(t *testing.T) {
+			if err := ci.ValidateRunID(tc.raw); err != nil {
+				t.Fatalf("ValidateRunID(%q) = %v; want nil", tc.raw, err)
+			}
+		})
 	}
 }
 
 func TestDetectSpeeds(t *testing.T) {
-	unset := ci.Detect(mapEnv(map[string]string{"BUNPO_SPEEDS": ""}), testMaxMachines)
-	if unset.BunpoSpeeds.Set {
-		t.Fatalf("empty BUNPO_SPEEDS marked Set: %+v", unset.BunpoSpeeds)
+	tests := []struct {
+		name    string
+		raw     string
+		wantSet bool
+	}{
+		{"empty value is unset", "", false},
+		{"preserves the speed list", "1.6,1", true},
 	}
 
-	set := ci.Detect(mapEnv(map[string]string{"BUNPO_SPEEDS": "1.6,1"}), testMaxMachines)
-	if !set.BunpoSpeeds.Set || set.BunpoSpeeds.Name != ci.EnvSpeeds || set.BunpoSpeeds.Raw != "1.6,1" {
-		t.Fatalf("BunpoSpeeds = %+v; want Set=true Raw=1.6,1", set.BunpoSpeeds)
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			env := mapEnv(map[string]string{"BUNPO_SPEEDS": tc.raw})
+			got := ci.Detect(env, testMaxMachines).BunpoSpeeds
+
+			if got.Set != tc.wantSet {
+				t.Fatalf("Set = %t, want %t", got.Set, tc.wantSet)
+			}
+			if tc.wantSet && (got.Name != ci.EnvSpeeds || got.Raw != tc.raw) {
+				t.Fatalf("BunpoSpeeds = %+v, want %s=%q", got, ci.EnvSpeeds, tc.raw)
+			}
+		})
 	}
 }

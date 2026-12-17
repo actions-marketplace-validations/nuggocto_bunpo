@@ -132,27 +132,30 @@ func TestSplitWeighted(t *testing.T) {
 		}
 	})
 
-	t.Run("cold run zero-ms tests follow speed ratio", func(t *testing.T) {
-		inv6 := inventory(t, "a.py", "b.py", "c.py", "d.py", "e.py", "f.py")
-		p6 := mustSplitWeighted(t, inv6, nil, 2, mustParseSpeeds(t, "2,1"))
-		if len(p6.Shards[0]) != 4 || len(p6.Shards[1]) != 2 {
-			t.Fatalf("6 tests on 2:1 -> sizes %d, %d; want 4, 2", len(p6.Shards[0]), len(p6.Shards[1]))
-		}
+	coldRuns := []struct {
+		name   string
+		ids    []string
+		speeds string
+		want   [2]int
+	}{
+		{"six tests follow the speed ratio", []string{"a.py", "b.py", "c.py", "d.py", "e.py", "f.py"}, "2,1", [2]int{4, 2}},
+		// The second test ties on (count+1)/speed, so the idle machine wins.
+		{"idle machine wins a tie", []string{"a.py", "b.py"}, "2,1", [2]int{1, 1}},
+		{"fast machine wins both tests", []string{"a.py", "b.py"}, "3,1", [2]int{2, 0}},
+	}
 
-		// Two zero-ms tests on 2:1 tie on (count+1)/speed (2/2 == 1/1), so the
-		// idle machine takes the second test instead of sitting empty.
-		inv2 := inventory(t, "a.py", "b.py")
-		p2 := mustSplitWeighted(t, inv2, nil, 2, mustParseSpeeds(t, "2,1"))
-		if len(p2.Shards[0]) != 1 || len(p2.Shards[1]) != 1 {
-			t.Fatalf("2 tests on 2:1 -> sizes %d, %d; want 1, 1", len(p2.Shards[0]), len(p2.Shards[1]))
-		}
+	for _, tc := range coldRuns {
+		t.Run("cold run/"+tc.name, func(t *testing.T) {
+			inv := inventory(t, tc.ids...)
+			speeds := mustParseSpeeds(t, tc.speeds)
+			p := mustSplitWeighted(t, inv, nil, 2, speeds)
 
-		// Two zero-ms tests on 3:1 finish faster both on machine 0 (2/3 < 1/1).
-		p3 := mustSplitWeighted(t, inv2, nil, 2, mustParseSpeeds(t, "3,1"))
-		if len(p3.Shards[0]) != 2 || len(p3.Shards[1]) != 0 {
-			t.Fatalf("2 tests on 3:1 -> sizes %d, %d; want 2, 0", len(p3.Shards[0]), len(p3.Shards[1]))
-		}
-	})
+			got := [2]int{len(p.Shards[0]), len(p.Shards[1])}
+			if got != tc.want {
+				t.Fatalf("shard sizes = %v, want %v", got, tc.want)
+			}
+		})
+	}
 
 	t.Run("unit speeds match unweighted Split and digest", func(t *testing.T) {
 		inv := inventory(t, "a.py", "b.py", "c.py", "d.py")
@@ -185,18 +188,32 @@ func TestSplitWeighted(t *testing.T) {
 		}
 	})
 
-	t.Run("dominant accounts for fastest machine speed", func(t *testing.T) {
-		inv := inventory(t, "big.py", "a.py", "b.py", "c.py")
-		notDom := mustSplitWeighted(t, inv, map[string]int64{"big.py": 25, "a.py": 5, "b.py": 5, "c.py": 5}, 2, mustParseSpeeds(t, "3,1"))
-		if notDom.Dominant() {
-			t.Fatal("Dominant() = true for 25/3 <= 40/4; want false")
-		}
+	dominance := []struct {
+		name       string
+		big, small int64
+		want       bool
+	}{
+		{"25/3 fits within 40/4", 25, 5, false},
+		{"31/3 exceeds 40/4", 31, 3, true},
+	}
 
-		dom := mustSplitWeighted(t, inv, map[string]int64{"big.py": 31, "a.py": 3, "b.py": 3, "c.py": 3}, 2, mustParseSpeeds(t, "3,1"))
-		if !dom.Dominant() {
-			t.Fatal("Dominant() = false for 31/3 > 40/4; want true")
-		}
-	})
+	for _, tc := range dominance {
+		t.Run("dominant on fastest machine/"+tc.name, func(t *testing.T) {
+			inv := inventory(t, "big.py", "a.py", "b.py", "c.py")
+			speeds := mustParseSpeeds(t, "3,1")
+			durations := map[string]int64{
+				"big.py": tc.big,
+				"a.py":   tc.small,
+				"b.py":   tc.small,
+				"c.py":   tc.small,
+			}
+
+			p := mustSplitWeighted(t, inv, durations, 2, speeds)
+			if got := p.Dominant(); got != tc.want {
+				t.Fatalf("Dominant() = %t, want %t", got, tc.want)
+			}
+		})
+	}
 
 	t.Run("no overflow at MaxDurationMS and extreme speed ratio", func(t *testing.T) {
 		inv := inventory(t, "a.py", "b.py", "c.py", "d.py")

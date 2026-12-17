@@ -218,33 +218,48 @@ func TestSubFileInventory(t *testing.T) {
 	})
 
 	t.Run("POSIX preserves backslash inside selector but rejects backslash in file path", func(t *testing.T) {
-		if got, err := split.Canonical(`tests/slow.py::test_re[\d+]`, split.POSIX); err != nil || got != `tests/slow.py::test_re[\d+]` {
+		const id = `tests/slow.py::test_re[\d+]`
+		got, err := split.Canonical(id, split.POSIX)
+		if err != nil || got != id {
 			t.Fatalf("Canonical selector backslash = (%q, %v)", got, err)
 		}
+
 		if _, err := split.Canonical(`tests\slow.py::test_a`, split.POSIX); !errors.Is(err, split.ErrInvalidID) {
 			t.Fatalf("expected ErrInvalidID for backslash in POSIX file part, got %v", err)
 		}
 	})
 
-	t.Run("rejects mixing a whole file with cases inside it", func(t *testing.T) {
-		_, err := split.NewInventory([]string{"tests/slow.py", "tests/slow.py.extra", "tests/slow.py::test_a"}, split.POSIX)
-		if !errors.Is(err, split.ErrCollision) {
-			t.Fatalf("error = %v; want ErrCollision", err)
-		}
-	})
+	collisions := []struct {
+		name string
+		ids  []string
+	}{
+		{"whole file and a case inside it", []string{"tests/slow.py", "tests/slow.py.extra", "tests/slow.py::test_a"}},
+		{"two spellings of the same case ID", []string{"./tests/slow.py::test_a", "tests/slow.py::test_a"}},
+	}
 
-	t.Run("rejects two spellings of the same case ID", func(t *testing.T) {
-		_, err := split.NewInventory([]string{"./tests/slow.py::test_a", "tests/slow.py::test_a"}, split.POSIX)
-		if !errors.Is(err, split.ErrCollision) {
-			t.Fatalf("error = %v; want ErrCollision", err)
-		}
-	})
-
-	t.Run("rejects empty selector or invalid file part", func(t *testing.T) {
-		for _, bad := range []string{"tests/slow.py::", "::test_a", "../slow.py::test_a", "/abs/slow.py::test_a", "C:/slow.py::test_a"} {
-			if _, err := split.Canonical(bad, split.POSIX); !errors.Is(err, split.ErrInvalidID) {
-				t.Fatalf("Canonical(%q) error = %v; want ErrInvalidID", bad, err)
+	for _, tc := range collisions {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := split.NewInventory(tc.ids, split.POSIX)
+			if !errors.Is(err, split.ErrCollision) {
+				t.Fatalf("error = %v; want ErrCollision", err)
 			}
-		}
-	})
+		})
+	}
+
+	invalid := []struct{ name, id string }{
+		{"empty selector", "tests/slow.py::"},
+		{"missing file", "::test_a"},
+		{"parent component", "../slow.py::test_a"},
+		{"absolute POSIX path", "/abs/slow.py::test_a"},
+		{"absolute Windows path", "C:/slow.py::test_a"},
+	}
+
+	for _, tc := range invalid {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := split.Canonical(tc.id, split.POSIX)
+			if !errors.Is(err, split.ErrInvalidID) {
+				t.Fatalf("Canonical(%q) error = %v; want ErrInvalidID", tc.id, err)
+			}
+		})
+	}
 }

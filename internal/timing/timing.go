@@ -210,7 +210,10 @@ func Decode(data []byte) (File, error) {
 		{Name: "tests", Present: raw.Tests != nil},
 	}
 	if raw.Version == 2 {
-		required = append(required, jsonfile.Member{Name: "merged_runs", Present: raw.MergedRuns.present && raw.MergedRuns.values != nil})
+		required = append(required, jsonfile.Member{
+			Name:    "merged_runs",
+			Present: raw.MergedRuns.present && raw.MergedRuns.values != nil,
+		})
 	}
 
 	if err := jsonfile.Require(kind, required...); err != nil {

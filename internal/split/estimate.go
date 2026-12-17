@@ -46,12 +46,15 @@ func Estimate(inv Inventory, file timing.File, maxMachines int, setupMS int64, t
 	if maxMachines < 1 || maxMachines > MaxMachines {
 		return Forecast{}, fmt.Errorf("%w: %d, want 1 to %d", ErrMachines, maxMachines, MaxMachines)
 	}
+
 	if setupMS < 0 || setupMS > timing.MaxDurationMS {
 		return Forecast{}, fmt.Errorf("%w: setup must be 0 to %d ms", ErrInvalidDuration, timing.MaxDurationMS)
 	}
+
 	if targetMS != nil && (*targetMS < 1 || *targetMS > timing.MaxDurationMS) {
 		return Forecast{}, fmt.Errorf("%w: target must be 1 to %d ms", ErrInvalidDuration, timing.MaxDurationMS)
 	}
+
 	effective, fill, unknown, err := effectiveDurations(inv.ids, len(file.Tests), file.Duration)
 	if err != nil {
 		return Forecast{}, err
@@ -69,9 +72,11 @@ func Estimate(inv Inventory, file timing.File, maxMachines int, setupMS int64, t
 		MaxMachines: maxMachines,
 		Estimates:   []EstimateRow{},
 	}
+
 	for _, ms := range effective {
 		f.TotalTestMS += ms
 	}
+
 	switch {
 	case f.Timed == 0:
 		f.Status = "no_history"
@@ -86,13 +91,16 @@ func Estimate(inv Inventory, file timing.File, maxMachines int, setupMS int64, t
 	order := longestFirst(effective)
 	first := order[0]
 	f.Longest = &LongestTest{Test: inv.ids[first], DurationMS: effective[first]}
+
 	limit := min(maxMachines, inv.Len())
 	f.Estimates = make([]EstimateRow, limit)
 	fastest := 0
+
 	for i := range f.Estimates {
 		n := i + 1
 		loads := make([]int64, n)
 		dealEqual(effective, order, nil, loads, make([]int, n))
+
 		testMS := slices.Max(loads)
 		row := &f.Estimates[i]
 		*row = EstimateRow{
@@ -101,13 +109,16 @@ func Estimate(inv Inventory, file timing.File, maxMachines int, setupMS int64, t
 			FinishMS: testMS + setupMS,
 			RunnerMS: f.TotalTestMS + int64(n)*setupMS,
 		}
+
 		if row.FinishMS < f.Estimates[fastest].FinishMS {
 			fastest = i
 		}
+
 		if targetMS != nil && row.FinishMS <= *targetMS && f.RecommendedMachines == nil {
 			f.RecommendedMachines = &row.Machines
 		}
 	}
+
 	f.FastestMachines = &f.Estimates[fastest].Machines
 	if targetMS == nil {
 		f.RecommendedMachines = f.FastestMachines
@@ -115,5 +126,6 @@ func Estimate(inv Inventory, file timing.File, maxMachines int, setupMS int64, t
 		met := f.RecommendedMachines != nil
 		f.TargetMet = &met
 	}
+
 	return f, nil
 }

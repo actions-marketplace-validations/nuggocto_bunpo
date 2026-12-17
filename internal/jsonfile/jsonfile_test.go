@@ -78,14 +78,19 @@ func TestEncode(t *testing.T) {
 }
 
 func TestDecodeRange(t *testing.T) {
-	for _, data := range []string{
-		`{"version":1,"values":{"a":"1"}}`,
-		`{"version":2,"values":{"a":"2"}}`,
-	} {
-		var got sample
-		if err := jsonfile.DecodeRange("sample", []byte(data), 1024, 1, 2, &got); err != nil {
-			t.Fatalf("DecodeRange(%s) = %v", data, err)
-		}
+	tests := []struct{ name, data string }{
+		{"minimum version", `{"version":1,"values":{"a":"1"}}`},
+		{"maximum version", `{"version":2,"values":{"a":"2"}}`},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			var got sample
+			err := jsonfile.DecodeRange("sample", []byte(tc.data), 1024, 1, 2, &got)
+			if err != nil {
+				t.Fatalf("DecodeRange(%s) = %v", tc.data, err)
+			}
+		})
 	}
 
 	var got sample

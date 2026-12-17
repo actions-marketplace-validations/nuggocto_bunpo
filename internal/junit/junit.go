@@ -107,7 +107,12 @@ func (f File) Add(g File) (File, bool) {
 		return File{}, false
 	}
 
-	return File{Seconds: sum, Cases: f.Cases + g.Cases, Skipped: f.Skipped + g.Skipped, Failed: f.Failed || g.Failed}, true
+	return File{
+		Seconds: sum,
+		Cases:   f.Cases + g.Cases,
+		Skipped: f.Skipped + g.Skipped,
+		Failed:  f.Failed || g.Failed,
+	}, true
 }
 
 func Read(r io.Reader, src Source) (Report, error) {
@@ -298,7 +303,13 @@ func (p *parser) end() error {
 			skipped = 1
 		}
 
-		if err := p.report.add(p.file, File{Seconds: p.seconds, Cases: 1, Skipped: skipped, Failed: p.failed}, p.maxFiles); err != nil {
+		result := File{
+			Seconds: p.seconds,
+			Cases:   1,
+			Skipped: skipped,
+			Failed:  p.failed,
+		}
+		if err := p.report.add(p.file, result, p.maxFiles); err != nil {
 			return err
 		}
 	}

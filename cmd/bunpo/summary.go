@@ -345,16 +345,19 @@ func queueEfficiencyLines(e *queuerunner.Efficiency) []string {
 	if e == nil {
 		return nil
 	}
+
 	lines := []string{
 		fmt.Sprintf("batches: %d total (%d first-attempt, %d retry), %d reported, %d expired",
 			e.Batches, e.FirstBatches, e.RetryBatches, e.ReportedBatches, e.ExpiredBatches),
 		fmt.Sprintf("tests retried: %d, extra attempts: %d, recovered: %d", e.RetriedTests, e.RetryAttempts, e.RecoveredTests),
 		fmt.Sprintf("tests per batch: median %g, max %d", e.MedianBatchSize, e.LargestBatchSize),
 	}
+
 	if e.HasDurations {
 		lines = append(lines, fmt.Sprintf("reported lease duration: median %s, longest %s",
 			formatMS(e.MedianLeaseMS), formatMS(e.LongestLeaseMS)))
 	}
+
 	return lines
 }
 

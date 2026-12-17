@@ -147,9 +147,11 @@ export class BuildDO extends DurableObject<Env> {
     if (!this.state.initialized) {
       return null;
     }
+
     if (stateVerdict(this.state) === "running") {
       return this.state.deadlineMS;
     }
+
     return (this.state.finishedAtMS || this.state.lastSeenMS) + RETENTION_MS;
   }
 
@@ -162,6 +164,7 @@ export class BuildDO extends DurableObject<Env> {
     if (tables.length === 0) {
       return;
     }
+
     this.schemaReady = true;
 
     const evRows = this.ctx.storage.sql
@@ -199,6 +202,7 @@ export class BuildDO extends DurableObject<Env> {
         } else {
           ev = stored;
         }
+
         if (ev.type === "initialized" && ev.initialized) {
           ev.initialized.tests = tests;
           ev.initialized.predictions_ms = predictions;
@@ -209,6 +213,7 @@ export class BuildDO extends DurableObject<Env> {
           applyEvent(this.state, ev);
         }
       }
+
       this.nextSeq = row.seq + 1;
     }
 
@@ -266,9 +271,11 @@ export class BuildDO extends DurableObject<Env> {
     if (!this.state.initialized) {
       return false;
     }
+
     if (this.indexSynced === null) {
       return true;
     }
+
     const verdict = stateVerdict(this.state);
     const hasConflicts = this.state.conflicts.length > 0;
     return (
@@ -319,6 +326,7 @@ export class BuildDO extends DurableObject<Env> {
     if (!this.state.initialized) {
       return true;
     }
+
     const entry = this.buildIndexEntry();
     try {
       const idx = this.env.BUILD_INDEX.get(this.env.BUILD_INDEX.idFromName(INDEX_NAME));
@@ -340,6 +348,7 @@ export class BuildDO extends DurableObject<Env> {
         this.resetIndexRetryAttempts();
         this.indexSynced = synced;
       }
+
       return true;
     } catch {
       this.lastIndexAttemptFailed = true;
@@ -362,10 +371,12 @@ export class BuildDO extends DurableObject<Env> {
     if (!this.state.initialized || !this.needsIndexSync()) {
       return;
     }
+
     if (this.indexRetryAttempts >= MAX_INDEX_ALARM_RETRIES) {
       await this.ctx.storage.setAlarm(capMS);
       return;
     }
+
     const delay = Math.min(
       INDEX_RETRY_INTERVAL_MS * 2 ** this.indexRetryAttempts,
       MAX_INDEX_RETRY_DELAY_MS,
@@ -383,19 +394,27 @@ export class BuildDO extends DurableObject<Env> {
     if (!this.needsIndexSync() || this.indexSyncPending > 0) {
       return;
     }
+
     const intervalMS = this.lastIndexAttemptFailed
       ? INDEX_RETRY_INTERVAL_MS
       : INDEX_COUNT_SYNC_INTERVAL_MS;
     if (this.lastIndexAttemptMS !== null && nowMS - this.lastIndexAttemptMS < intervalMS) {
       return;
     }
+
     const hadRetries = this.indexRetryAttempts > 0;
     this.ctx.waitUntil(
       this.trySyncIndex(nowMS).then(async (ok) => {
         // A queued sync owns the latest state. Leave any existing retry alarm in place on failure.
-        if (this.indexSyncPending > 0) return;
+        if (this.indexSyncPending > 0) {
+          return;
+        }
+
         const expected = this.expectedAlarmMS();
-        if (expected === null) return;
+        if (expected === null) {
+          return;
+        }
+
         if (ok && hadRetries) {
           await this.ctx.storage.setAlarm(expected);
         } else if (!ok && this.indexRetryAttempts === 0) {
@@ -509,8 +528,10 @@ export class BuildDO extends DurableObject<Env> {
         this.ctx.abort(err instanceof Error ? err.message : "storage transaction failed");
         throw err;
       }
+
       this.deadlines.commitPersist(snap);
     }
+
     extendLease(this.state, leaseID, promisedDeadlineMS);
   }
 
@@ -559,6 +580,7 @@ export class BuildDO extends DurableObject<Env> {
     if (out.error) {
       return errReply(wireErr(out.error.httpStatus, out.error.code, out.error.message));
     }
+
     return {
       status: 200,
       body: JSON.stringify({ version: ProtocolVersion, ...out.response! }),
@@ -593,6 +615,7 @@ export class BuildDO extends DurableObject<Env> {
     if (!parsed.ok) {
       return errReply(parsed.error);
     }
+
     return this.executeDecision(nowMS, () => decideLease(this.state, nowMS, parsed.value), {
       onSuccess: (res) => {
         if (res.status === "leased") {
@@ -608,6 +631,7 @@ export class BuildDO extends DurableObject<Env> {
     if (!parsed.ok) {
       return errReply(parsed.error);
     }
+
     return this.executeDecision(nowMS, () => decideHeartbeat(this.state, nowMS, parsed.value), {
       onSuccess: (res) => {
         if (res.held) {
@@ -623,6 +647,7 @@ export class BuildDO extends DurableObject<Env> {
     if (!parsed.ok) {
       return errReply(parsed.error);
     }
+
     return this.executeDecision(nowMS, () => decideReport(this.state, nowMS, parsed.value));
   }
 
@@ -674,6 +699,7 @@ export class BuildDO extends DurableObject<Env> {
           if (expected === null) {
             return;
           }
+
           if (!synced) {
             await this.scheduleIndexRetryAlarm(nowMS, expected);
             return;
@@ -699,6 +725,7 @@ export class BuildDO extends DurableObject<Env> {
       if (expected === null) {
         return;
       }
+
       if (!synced) {
         await this.scheduleIndexRetryAlarm(nowMS, expected);
         return;

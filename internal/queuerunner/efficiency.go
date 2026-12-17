@@ -50,6 +50,7 @@ func validAttempts(test queue.TestView) bool {
 	if n == 0 || n > queue.MaxAttemptsLimit || n != test.Generation {
 		return false
 	}
+
 	switch test.State {
 	case queue.StatusPassed, queue.StatusFailed, queue.StatusSkipped:
 		if queue.TestStatus(test.Attempts[n-1].Status) != test.State {
@@ -78,6 +79,7 @@ func (c *efficiencyCollector) add(test queue.TestView) {
 	if c.batches == nil {
 		return
 	}
+
 	c.tests++
 	if c.tests > queue.MaxTests || !validAttempts(test) {
 		c.batches = nil
@@ -88,17 +90,25 @@ func (c *efficiencyCollector) add(test queue.TestView) {
 		expired := a.Status == queue.AttemptExpired
 		b, seen := c.batches[a.LeaseID]
 		if !seen {
-			b = batch{runner: a.RunnerID, start: a.LeasedAtMS, finish: a.FinishedAtMS, retry: i > 0, expired: expired}
+			b = batch{
+				runner:  a.RunnerID,
+				start:   a.LeasedAtMS,
+				finish:  a.FinishedAtMS,
+				retry:   i > 0,
+				expired: expired,
+			}
 		} else if b.runner != a.RunnerID || b.expired != expired || b.retry || i > 0 || b.size >= queue.MaxBatchLimit {
 			// The queue always leases retries individually.
 			c.batches = nil
 			return
 		}
+
 		if !expired && (a.LeasedAtMS < 0 || a.FinishedAtMS < a.LeasedAtMS ||
 			a.FinishedAtMS-a.LeasedAtMS > queue.MaxBuildTimeoutMS ||
 			b.start != a.LeasedAtMS || b.finish != a.FinishedAtMS) {
 			c.stats.HasDurations = false
 		}
+
 		b.size++
 		c.batches[a.LeaseID] = b
 	}
@@ -116,6 +126,7 @@ func (c *efficiencyCollector) finish(total int) *Efficiency {
 	if len(c.batches) == 0 || c.tests != total {
 		return nil
 	}
+
 	e := c.stats
 	e.Batches = len(c.batches)
 	sizes := make([]int, 0, e.Batches)
@@ -131,14 +142,18 @@ func (c *efficiencyCollector) finish(total int) *Efficiency {
 			elapsed = append(elapsed, b.finish-b.start)
 		}
 	}
+
 	e.FirstBatches = e.Batches - e.RetryBatches
 	e.ReportedBatches = e.Batches - e.ExpiredBatches
+
 	slices.Sort(sizes)
 	e.LargestBatchSize = sizes[e.Batches-1]
 	e.MedianBatchSize = float64(sizes[(e.Batches-1)/2]+sizes[e.Batches/2]) / 2
+
 	if len(elapsed) > 0 {
 		e.MedianLeaseMS, _ = timing.Median(elapsed)
 		e.LongestLeaseMS = slices.Max(elapsed)
 	}
+
 	return &e
 }

@@ -139,33 +139,41 @@ func startQueueWorker(t *testing.T, url, build, idx, dir, rep, ttl, list string,
 }
 
 func TestQueueMinBatchDuration(t *testing.T) {
-	h, err := queueapi.NewHandler(queueapi.HandlerConfig{WriteToken: e2eWriteTok, ReadToken: e2eReadTok})
-	if err != nil {
-		t.Fatal(err)
-	}
-	srv := httptest.NewServer(h)
-	t.Cleanup(srv.Close)
+	srv, _, client := newTestQueueServer(t, nil, 0)
 	self, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
 	}
+
 	dir := t.TempDir()
 	rep := filepath.Join(dir, "report.xml")
 	writeTimings(t, dir, timing.File{Tests: map[string]timing.Entry{
-		"a.py": {Samples: []int64{100}}, "b.py": {Samples: []int64{100}}, "c.py": {Samples: []int64{100}},
+		"a.py": {Samples: []int64{100}},
+		"b.py": {Samples: []int64{100}},
+		"c.py": {Samples: []int64{100}},
 	}})
-	p := startQueueProcess(t, "a.py\nb.py\nc.py\n", []string{"BUNPO_QUEUE_TOKEN=" + e2eWriteTok, "BUNPO_E2E_REPORT=" + rep, "BUNPO_E2E_HELPER=pass"},
-		"--queue", srv.URL, "--build", "minimum", "--total", "1", "--dir", dir, "--report", rep, "--min-batch-duration", "24h", "--", self, "-test.run=^TestQueueHelperProcess$")
+
+	p := startQueueProcess(t, "a.py\nb.py\nc.py\n", []string{
+		"BUNPO_QUEUE_TOKEN=" + e2eWriteTok,
+		"BUNPO_E2E_REPORT=" + rep,
+		"BUNPO_E2E_HELPER=pass",
+	}, "--queue", srv.URL, "--build", "minimum", "--total", "1",
+		"--dir", dir, "--report", rep, "--min-batch-duration", "24h",
+		"--", self, "-test.run=^TestQueueHelperProcess$",
+	)
 	if code := p.wait(t); code != 0 {
 		t.Fatalf("worker exited %d: %s", code, p.stderr.String())
 	}
-	client, err := queueapi.NewClient(queueapi.ClientConfig{BaseURL: srv.URL, Token: e2eReadTok})
+
+	st, err := client.Status(t.Context(), "minimum")
 	if err != nil {
 		t.Fatal(err)
 	}
-	st, err := client.Status(t.Context(), "minimum")
-	if err != nil || st.Config.MinBatchDurationMS != 86_400_000 || st.Counts.Passed != 3 || len(st.Runners) != 1 || st.Runners[0].Leases != 1 {
-		t.Fatalf("want three passes in one lease: %+v, %v", st, err)
+	if st.Config.MinBatchDurationMS != 86_400_000 {
+		t.Fatalf("minimum batch duration = %d ms, want 24h", st.Config.MinBatchDurationMS)
+	}
+	if st.Counts.Passed != 3 || len(st.Runners) != 1 || st.Runners[0].Leases != 1 {
+		t.Fatalf("want three passes in one lease: %+v", st)
 	}
 }
 
@@ -178,27 +186,29 @@ func TestQueueRejectsUnsupportedMinimum(t *testing.T) {
 		fmt.Fprint(w, `{"version":1,"error":{"code":"invalid_request","message":"unknown member min_batch_duration_ms"}}`)
 	}))
 	t.Cleanup(srv.Close)
+
 	dir := t.TempDir()
+
 	p := startQueueProcess(t, "a.py\n", []string{"BUNPO_QUEUE_TOKEN=" + e2eWriteTok},
-		"--queue", srv.URL, "--build", "legacy", "--total", "1", "--dir", dir, "--report", filepath.Join(dir, "r.xml"), "--min-batch-duration", "1ms", "--", "unused")
+		"--queue", srv.URL, "--build", "legacy", "--total", "1",
+		"--dir", dir, "--report", filepath.Join(dir, "r.xml"), "--min-batch-duration", "1ms",
+		"--", "unused",
+	)
 	if code := p.wait(t); code == 0 || requests.Load() != 1 || !strings.Contains(p.stderr.String(), "min_batch_duration_ms") {
 		t.Fatalf("worker exited %d after %d requests: %s", code, requests.Load(), p.stderr.String())
 	}
 }
 
 func TestQueueRetriesEmptySecondReport(t *testing.T) {
-	h, err := queueapi.NewHandler(queueapi.HandlerConfig{WriteToken: e2eWriteTok, ReadToken: e2eReadTok, Limits: queue.DefaultLimits()})
-	if err != nil {
-		t.Fatal(err)
-	}
-	srv := httptest.NewServer(h)
-	t.Cleanup(srv.Close)
+	srv, _, rc := newTestQueueServer(t, nil, 0)
 	self, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
 	}
+
 	dir := t.TempDir()
 	rep := filepath.Join(dir, "report")
+
 	p := startQueueProcess(t, "a.py\n", []string{
 		"BUNPO_QUEUE_TOKEN=" + e2eWriteTok, "BUNPO_E2E_REPORT=" + rep,
 		"BUNPO_E2E_HELPER=empty-second-report", "BUNPO_E2E_MARKER_DIR=" + dir,
@@ -208,14 +218,12 @@ func TestQueueRetriesEmptySecondReport(t *testing.T) {
 	if code := p.wait(t); code != 0 {
 		t.Fatalf("worker exited %d: %s", code, p.stderr.String())
 	}
-	rc, err := queueapi.NewClient(queueapi.ClientConfig{BaseURL: srv.URL, Token: e2eReadTok, HTTPClient: srv.Client()})
-	if err != nil {
-		t.Fatal(err)
-	}
+
 	page, err := rc.ListTests(t.Context(), "retry", queue.ListTestsCommand{Limit: 1})
 	if err != nil || len(page.Tests) != 1 {
 		t.Fatalf("list tests: %+v %v", page, err)
 	}
+
 	got := page.Tests[0].Attempts
 	if len(got) != 2 || got[0].Status != queue.AttemptError || got[1].Status != queue.AttemptPassed || got[1].DurationMS != 3 {
 		t.Fatalf("want error followed by a 3 ms pass, got %+v", got)
@@ -228,16 +236,7 @@ func TestQueueE2EKillBeforeAndAfterExec(t *testing.T) {
 		{"after-exec-before-report", "kill-after-exec-before-report", "executed-before-report", "e2e-kill-after"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			lim := queue.DefaultLimits()
-			lim.MinLeaseTTLMS = 200
-			h, err := queueapi.NewHandler(queueapi.HandlerConfig{WriteToken: e2eWriteTok, ReadToken: e2eReadTok, Limits: lim})
-			if err != nil {
-				t.Fatal(err)
-			}
-
-			srv := httptest.NewServer(h)
-			t.Cleanup(srv.Close)
-			rc, _ := queueapi.NewClient(queueapi.ClientConfig{BaseURL: srv.URL, Token: e2eReadTok, HTTPClient: srv.Client()})
+			srv, _, rc := newTestQueueServer(t, nil, 200)
 
 			work := t.TempDir()
 			markers := filepath.Join(work, "markers")
@@ -246,7 +245,9 @@ func TestQueueE2EKillBeforeAndAfterExec(t *testing.T) {
 
 			p0 := startQueueWorker(t, srv.URL, tc.build, "0", filepath.Join(work, "d0"), filepath.Join(work, "r0.xml"), "300ms", list,
 				"BUNPO_E2E_HELPER="+tc.mode, "BUNPO_E2E_MARKER_DIR="+markers, "BUNPO_E2E_RUNNER_TAG=victim")
-			markerPath, childPID := filepath.Join(markers, tc.marker), 0
+
+			markerPath := filepath.Join(markers, tc.marker)
+			var childPID int
 			for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline) && childPID == 0; time.Sleep(15 * time.Millisecond) {
 				if data, err := os.ReadFile(markerPath); err == nil {
 					_, _ = fmt.Sscanf(strings.TrimSpace(string(data)), "%d", &childPID)

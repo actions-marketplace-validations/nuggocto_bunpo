@@ -186,7 +186,10 @@ func deal(effective []int64, machines int, relSpeeds []int64) (owner []int, load
 		d := effective[t]
 		target := 0
 		for m := 1; m < machines; m++ {
-			if betterWeightedTarget(loads[m]+d, int64(counts[m]), relSpeeds[m], loads[target]+d, int64(counts[target]), relSpeeds[target]) {
+			if betterWeightedTarget(
+				loads[m]+d, int64(counts[m]), relSpeeds[m],
+				loads[target]+d, int64(counts[target]), relSpeeds[target],
+			) {
 				target = m
 			}
 		}

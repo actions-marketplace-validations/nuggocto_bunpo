@@ -13,6 +13,11 @@ import (
 // TestGuidesParseAndShellSyntax verifies every runner guide's static and
 // live-queue workflows parse cleanly and contain valid bash syntax.
 func TestGuidesParseAndShellSyntax(t *testing.T) {
+	type script struct {
+		name string
+		body string
+	}
+
 	for _, r := range runners {
 		t.Run(r.name, func(t *testing.T) {
 			path := filepath.Join("..", "docs", "guides", r.name+".md")
@@ -21,10 +26,7 @@ func TestGuidesParseAndShellSyntax(t *testing.T) {
 				t.Fatalf("readGuide(%s): %v", path, err)
 			}
 
-			scripts := []struct {
-				name string
-				body string
-			}{
+			scripts := []script{
 				{"static machine", g.machineScript},
 				{"queue run-batch.sh", g.queueBatchScript},
 				{"queue machine", g.queueMachineScript},
@@ -37,7 +39,7 @@ func TestGuidesParseAndShellSyntax(t *testing.T) {
 				}
 
 				if h.lang == "bash" || h.lang == "sh" {
-					scripts = append(scripts, struct{ name, body string }{h.path, h.body})
+					scripts = append(scripts, script{h.path, h.body})
 				}
 			}
 
@@ -47,10 +49,10 @@ func TestGuidesParseAndShellSyntax(t *testing.T) {
 				}
 
 				scripts = append(scripts,
-					struct{ name, body string }{"subfile static machine", g.subfile.machineScript},
-					struct{ name, body string }{"subfile verify", g.subfile.verifyScript},
-					struct{ name, body string }{"subfile queue run-batch.sh", g.subfile.queueBatchScript},
-					struct{ name, body string }{"subfile queue machine", g.subfile.queueMachineScript},
+					script{"subfile static machine", g.subfile.machineScript},
+					script{"subfile verify", g.subfile.verifyScript},
+					script{"subfile queue run-batch.sh", g.subfile.queueBatchScript},
+					script{"subfile queue machine", g.subfile.queueMachineScript},
 				)
 				for _, h := range g.subfile.helpers {
 					if strings.TrimSpace(h.body) == "" {
@@ -58,7 +60,7 @@ func TestGuidesParseAndShellSyntax(t *testing.T) {
 					}
 
 					if h.lang == "bash" || h.lang == "sh" {
-						scripts = append(scripts, struct{ name, body string }{"subfile " + h.path, h.body})
+						scripts = append(scripts, script{"subfile " + h.path, h.body})
 					}
 				}
 			}
@@ -105,23 +107,22 @@ func TestFixturesDirCheck(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	t.Run("owned 0700 accepted", func(t *testing.T) {
-		if _, err := toolPath(t.TempDir(), dummyBunpo, okDir); err != nil {
-			t.Fatalf("toolPath(0700) unexpected error: %v", err)
-		}
-	})
-
-	t.Run("0777 rejected", func(t *testing.T) {
-		if _, err := toolPath(t.TempDir(), dummyBunpo, worldWritable); err == nil {
-			t.Fatalf("toolPath(0777) succeeded; want error rejecting group/world-writable directory")
-		}
-	})
-
-	t.Run("symlink rejected", func(t *testing.T) {
-		if _, err := toolPath(t.TempDir(), dummyBunpo, symDir); err == nil {
-			t.Fatalf("toolPath(symlink) succeeded; want error rejecting symlink")
-		}
-	})
+	for _, tc := range []struct {
+		name    string
+		dir     string
+		wantErr bool
+	}{
+		{"owned 0700 accepted", okDir, false},
+		{"0777 rejected", worldWritable, true},
+		{"symlink rejected", symDir, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := toolPath(t.TempDir(), dummyBunpo, tc.dir)
+			if (err != nil) != tc.wantErr {
+				t.Fatalf("toolPath(%q) error = %v, wantErr %t", tc.dir, err, tc.wantErr)
+			}
+		})
+	}
 }
 
 func TestSelectRunnersDockerAvailability(t *testing.T) {
@@ -142,22 +143,28 @@ func TestSelectRunnersDockerAvailability(t *testing.T) {
 		}
 	})
 
-	t.Run("explicit container runner fails without docker", func(t *testing.T) {
-		if _, _, err := selectRunners("cypress", false); err == nil {
-			t.Fatal("selectRunners(\"cypress\", false) succeeded; want error")
-		}
-	})
+	for _, tc := range []struct {
+		name    string
+		docker  bool
+		wantErr bool
+	}{
+		{"explicit container runner fails without docker", false, true},
+		{"explicit container runner succeeds with docker", true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			selected, skipped, err := selectRunners("cypress", tc.docker)
+			if (err != nil) != tc.wantErr {
+				t.Fatalf("selectRunners(cypress, %t) error = %v, wantErr %t", tc.docker, err, tc.wantErr)
+			}
+			if tc.wantErr {
+				return
+			}
 
-	t.Run("explicit container runner succeeds with docker", func(t *testing.T) {
-		selected, skipped, err := selectRunners("cypress", true)
-		if err != nil {
-			t.Fatalf("selectRunners(\"cypress\", true): %v", err)
-		}
-
-		if len(selected) != 1 || selected[0].name != "cypress" || len(skipped) != 0 {
-			t.Fatalf("got selected=%v skipped=%v; want [cypress], []", selected, skipped)
-		}
-	})
+			if len(selected) != 1 || selected[0].name != "cypress" || len(skipped) != 0 {
+				t.Fatalf("got selected=%v skipped=%v; want [cypress], []", selected, skipped)
+			}
+		})
+	}
 }
 
 func TestGoHelperMatchesDogfood(t *testing.T) {

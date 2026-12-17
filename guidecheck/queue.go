@@ -215,7 +215,8 @@ func checkQueue(dir string, r runner, g guide, qs queueScenario, renv execEnv, s
 		}
 
 		if qs.playwrightSetup {
-			code, out := renv.shell(m, "npx playwright test --project=setup --no-deps --reporter=list", "", map[string]string{"PATH": renv.path})
+			const setup = "npx playwright test --project=setup --no-deps --reporter=list"
+			code, out := renv.shell(m, setup, "", map[string]string{"PATH": renv.path})
 			if code != 0 {
 				return fmt.Errorf("machine %d setup project exited %d\n%s", i, code, out)
 			}
@@ -304,9 +305,9 @@ func checkQueue(dir string, r runner, g guide, qs queueScenario, renv execEnv, s
 	}
 
 	if qs.subfile {
-		if err := verifySubfileTimings(filepath.Join(final, ".bunpo", "timings.json"), r.subfile.dominantPath, []string{r.subfile.skippedID}); err != nil {
-			return err
-		}
+		timings := filepath.Join(final, ".bunpo", "timings.json")
+		untimedIDs := []string{r.subfile.skippedID}
+		return verifySubfileTimings(timings, r.subfile.dominantPath, untimedIDs)
 	}
 
 	return nil

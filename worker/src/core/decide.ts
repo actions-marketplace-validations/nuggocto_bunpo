@@ -343,7 +343,9 @@ export function decideInit(s: State, nowMS: number, cmd: InitCommand): DecideOut
 
   if (!s.initialized) {
     const config = { ...cmd.config };
-    if (config.min_batch_duration_ms === 0) delete config.min_batch_duration_ms;
+    if (config.min_batch_duration_ms === 0) {
+      delete config.min_batch_duration_ms;
+    }
     const deadlineMS = nowMS + config.build_timeout_ms;
     const ev: QueueEvent = {
       type: "initialized",

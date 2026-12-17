@@ -84,20 +84,62 @@ func TestValidIdentifiers(t *testing.T) {
 func TestInitValidationAndExactLimits(t *testing.T) {
 	lim := queue.Limits{MinLeaseTTLMS: queue.MinLeaseTTLMS, MaxTests: 3, MaxRunners: 2}
 
-	baseCmd := func(mod func(*queue.InitCommand)) queue.InitCommand {
-		c := queue.InitCommand{
-			BuildID:       "b1",
-			RunnerID:      "r1",
-			Config:        defaultConfig(),
-			Tests:         []string{"a.py"},
-			PredictionsMS: []*int64{nil},
-		}
-		if mod != nil {
-			mod(&c)
-		}
-
-		return c
+	base := queue.InitCommand{
+		BuildID:       "b1",
+		RunnerID:      "r1",
+		Config:        defaultConfig(),
+		Tests:         []string{"a.py"},
+		PredictionsMS: []*int64{nil},
 	}
+
+	machines := func(value int) queue.InitCommand {
+		cmd := base
+		cmd.Config.Machines = value
+		return cmd
+	}
+
+	leaseTTL := func(value int64) queue.InitCommand {
+		cmd := base
+		cmd.Config.LeaseTTLMS = value
+		return cmd
+	}
+
+	buildTimeout := func(value int64) queue.InitCommand {
+		cmd := base
+		cmd.Config.BuildTimeoutMS = value
+		return cmd
+	}
+
+	maxAttempts := func(value int) queue.InitCommand {
+		cmd := base
+		cmd.Config.MaxAttempts = value
+		return cmd
+	}
+
+	maxBatch := func(value int) queue.InitCommand {
+		cmd := base
+		cmd.Config.MaxBatch = value
+		return cmd
+	}
+
+	machineIndex := func(value int) queue.InitCommand {
+		cmd := base
+		cmd.MachineIndex = &value
+		return cmd
+	}
+
+	inventory := func(tests []string, predictions ...*int64) queue.InitCommand {
+		cmd := base
+		cmd.Tests = tests
+		cmd.PredictionsMS = predictions
+		return cmd
+	}
+
+	badBuild := base
+	badBuild.BuildID = "../bad"
+
+	missingPrediction := base
+	missingPrediction.PredictionsMS = []*int64{}
 
 	cases := []struct {
 		name   string
@@ -105,54 +147,60 @@ func TestInitValidationAndExactLimits(t *testing.T) {
 		cmd    queue.InitCommand
 		wantOK bool
 	}{
-		{"at_ms 0 accepted", 0, baseCmd(nil), true},
-		{"at_ms -1 rejected", -1, baseCmd(nil), false},
-		{"machines min (1) accepted", 1000, baseCmd(func(c *queue.InitCommand) { c.Config.Machines = 1 }), true},
-		{"machines below min (0) rejected", 1000, baseCmd(func(c *queue.InitCommand) { c.Config.Machines = 0 }), false},
-		{"machines max (256) accepted", 1000, baseCmd(func(c *queue.InitCommand) { c.Config.Machines = queue.MaxMachines }), true},
-		{"machines past max (257) rejected", 1000, baseCmd(func(c *queue.InitCommand) { c.Config.Machines = queue.MaxMachines + 1 }), false},
-		{"lease_ttl min accepted", 1000, baseCmd(func(c *queue.InitCommand) { c.Config.LeaseTTLMS = queue.MinLeaseTTLMS }), true},
-		{"lease_ttl below min rejected", 1000, baseCmd(func(c *queue.InitCommand) { c.Config.LeaseTTLMS = queue.MinLeaseTTLMS - 1 }), false},
-		{"lease_ttl max accepted", 1000, baseCmd(func(c *queue.InitCommand) { c.Config.LeaseTTLMS = queue.MaxLeaseTTLMS }), true},
-		{"lease_ttl past max rejected", 1000, baseCmd(func(c *queue.InitCommand) { c.Config.LeaseTTLMS = queue.MaxLeaseTTLMS + 1 }), false},
-		{"build_timeout == lease_ttl accepted", 1000, baseCmd(func(c *queue.InitCommand) { c.Config.BuildTimeoutMS = c.Config.LeaseTTLMS }), true},
-		{"build_timeout < lease_ttl rejected", 1000, baseCmd(func(c *queue.InitCommand) { c.Config.BuildTimeoutMS = c.Config.LeaseTTLMS - 1 }), false},
-		{"build_timeout max accepted", 1000, baseCmd(func(c *queue.InitCommand) { c.Config.BuildTimeoutMS = queue.MaxBuildTimeoutMS }), true},
-		{"build_timeout past max rejected", 1000, baseCmd(func(c *queue.InitCommand) { c.Config.BuildTimeoutMS = queue.MaxBuildTimeoutMS + 1 }), false},
-		{"max_attempts min (1) accepted", 1000, baseCmd(func(c *queue.InitCommand) { c.Config.MaxAttempts = 1 }), true},
-		{"max_attempts below min (0) rejected", 1000, baseCmd(func(c *queue.InitCommand) { c.Config.MaxAttempts = 0 }), false},
-		{"max_attempts max (10) accepted", 1000, baseCmd(func(c *queue.InitCommand) { c.Config.MaxAttempts = queue.MaxAttemptsLimit }), true},
-		{"max_attempts past max (11) rejected", 1000, baseCmd(func(c *queue.InitCommand) { c.Config.MaxAttempts = queue.MaxAttemptsLimit + 1 }), false},
-		{"max_batch min (1) accepted", 1000, baseCmd(func(c *queue.InitCommand) { c.Config.MaxBatch = 1 }), true},
-		{"max_batch below min (0) rejected", 1000, baseCmd(func(c *queue.InitCommand) { c.Config.MaxBatch = 0 }), false},
-		{"max_batch max (200) accepted", 1000, baseCmd(func(c *queue.InitCommand) { c.Config.MaxBatch = queue.MaxBatchLimit }), true},
-		{"max_batch past max (201) rejected", 1000, baseCmd(func(c *queue.InitCommand) { c.Config.MaxBatch = queue.MaxBatchLimit + 1 }), false},
-		{"machine_index 0 accepted", 1000, baseCmd(func(c *queue.InitCommand) { c.MachineIndex = intPtr(0) }), true},
-		{"machine_index -1 rejected", 1000, baseCmd(func(c *queue.InitCommand) { c.MachineIndex = intPtr(-1) }), false},
-		{"machine_index 255 accepted", 1000, baseCmd(func(c *queue.InitCommand) { c.MachineIndex = intPtr(255) }), true},
-		{"machine_index 256 rejected", 1000, baseCmd(func(c *queue.InitCommand) { c.MachineIndex = intPtr(256) }), false},
+		{"at_ms 0 accepted", 0, base, true},
+		{"at_ms -1 rejected", -1, base, false},
 
-		{"tests at MaxTests (3) accepted", 1000, baseCmd(func(c *queue.InitCommand) {
-			c.Tests = []string{"a.py", "b.py", "c.py"}
-			c.PredictionsMS = []*int64{int64Ptr(0), int64Ptr(timing.MaxDurationMS), nil}
-		}), true},
+		{"machines min (1) accepted", 1000, machines(1), true},
+		{"machines below min (0) rejected", 1000, machines(0), false},
+		{"machines max (256) accepted", 1000, machines(queue.MaxMachines), true},
+		{"machines past max (257) rejected", 1000, machines(queue.MaxMachines + 1), false},
 
-		{"tests past MaxTests (4) rejected", 1000, baseCmd(func(c *queue.InitCommand) {
-			c.Tests = []string{"a.py", "b.py", "c.py", "d.py"}
-			c.PredictionsMS = make([]*int64, 4)
-		}), false},
+		{"lease_ttl min accepted", 1000, leaseTTL(queue.MinLeaseTTLMS), true},
+		{"lease_ttl below min rejected", 1000, leaseTTL(queue.MinLeaseTTLMS - 1), false},
+		{"lease_ttl max accepted", 1000, leaseTTL(queue.MaxLeaseTTLMS), true},
+		{"lease_ttl past max rejected", 1000, leaseTTL(queue.MaxLeaseTTLMS + 1), false},
 
-		{"invalid build ID rejected", 1000, baseCmd(func(c *queue.InitCommand) { c.BuildID = "../bad" }), false},
-		{"empty test list rejected", 1000, baseCmd(func(c *queue.InitCommand) { c.Tests, c.PredictionsMS = nil, nil }), false},
-		{"unsorted tests rejected", 1000, baseCmd(func(c *queue.InitCommand) { c.Tests, c.PredictionsMS = []string{"b.py", "a.py"}, make([]*int64, 2) }), false},
-		{"duplicate tests rejected", 1000, baseCmd(func(c *queue.InitCommand) { c.Tests, c.PredictionsMS = []string{"a.py", "a.py"}, make([]*int64, 2) }), false},
-		{"non-canonical test path rejected", 1000, baseCmd(func(c *queue.InitCommand) { c.Tests = []string{"./a.py"} }), false},
-		{"predictions length mismatch rejected", 1000, baseCmd(func(c *queue.InitCommand) { c.PredictionsMS = []*int64{} }), false},
-		{"prediction -1 rejected", 1000, baseCmd(func(c *queue.InitCommand) { c.PredictionsMS = []*int64{int64Ptr(-1)} }), false},
+		{"build_timeout == lease_ttl accepted", 1000, buildTimeout(base.Config.LeaseTTLMS), true},
+		{"build_timeout < lease_ttl rejected", 1000, buildTimeout(base.Config.LeaseTTLMS - 1), false},
+		{"build_timeout max accepted", 1000, buildTimeout(queue.MaxBuildTimeoutMS), true},
+		{"build_timeout past max rejected", 1000, buildTimeout(queue.MaxBuildTimeoutMS + 1), false},
+
+		{"max_attempts min (1) accepted", 1000, maxAttempts(1), true},
+		{"max_attempts below min (0) rejected", 1000, maxAttempts(0), false},
+		{"max_attempts max (10) accepted", 1000, maxAttempts(queue.MaxAttemptsLimit), true},
+		{"max_attempts past max (11) rejected", 1000, maxAttempts(queue.MaxAttemptsLimit + 1), false},
+
+		{"max_batch min (1) accepted", 1000, maxBatch(1), true},
+		{"max_batch below min (0) rejected", 1000, maxBatch(0), false},
+		{"max_batch max (200) accepted", 1000, maxBatch(queue.MaxBatchLimit), true},
+		{"max_batch past max (201) rejected", 1000, maxBatch(queue.MaxBatchLimit + 1), false},
+
+		{"machine_index 0 accepted", 1000, machineIndex(0), true},
+		{"machine_index -1 rejected", 1000, machineIndex(-1), false},
+		{"machine_index 255 accepted", 1000, machineIndex(255), true},
+		{"machine_index 256 rejected", 1000, machineIndex(256), false},
 
 		{
+			"tests at MaxTests (3) accepted", 1000,
+			inventory([]string{"a.py", "b.py", "c.py"}, int64Ptr(0), int64Ptr(timing.MaxDurationMS), nil),
+			true,
+		},
+		{
+			"tests past MaxTests (4) rejected", 1000,
+			inventory([]string{"a.py", "b.py", "c.py", "d.py"}, nil, nil, nil, nil),
+			false,
+		},
+
+		{"invalid build ID rejected", 1000, badBuild, false},
+		{"empty test list rejected", 1000, inventory(nil), false},
+		{"unsorted tests rejected", 1000, inventory([]string{"b.py", "a.py"}, nil, nil), false},
+		{"duplicate tests rejected", 1000, inventory([]string{"a.py", "a.py"}, nil, nil), false},
+		{"non-canonical test path rejected", 1000, inventory([]string{"./a.py"}, nil), false},
+		{"predictions length mismatch rejected", 1000, missingPrediction, false},
+		{"prediction -1 rejected", 1000, inventory(base.Tests, int64Ptr(-1)), false},
+		{
 			"prediction past MaxDurationMS rejected", 1000,
-			baseCmd(func(c *queue.InitCommand) { c.PredictionsMS = []*int64{int64Ptr(timing.MaxDurationMS + 1)} }),
+			inventory(base.Tests, int64Ptr(timing.MaxDurationMS+1)),
 			false,
 		},
 	}
@@ -218,6 +266,7 @@ func TestInitConflictsBoundedAndFailedPrecedence(t *testing.T) {
 		}
 
 		mustApply(t, s, evs)
+
 		results := make([]queue.ReportResult, len(l.Attempts))
 		for i, a := range l.Attempts {
 			out, timed, ms := queue.OutcomePassed, true, int64(10)
@@ -260,6 +309,7 @@ func TestSingleTestLeasesAfterReplay(t *testing.T) {
 	for i, want := range []string{"1.1", "2.1", "0.1", "1.2"} {
 		s := queue.NewState(queue.DefaultLimits())
 		mustApply(t, s, log)
+
 		now := 1 + int64(i)*cfg.LeaseTTLMS
 		events, lease, err := queue.DecideLease(s, now, queue.LeaseCommand{RunnerID: "r", RequestID: fmt.Sprintf("q%d", i)})
 		if err != nil {
@@ -268,6 +318,7 @@ func TestSingleTestLeasesAfterReplay(t *testing.T) {
 		if len(lease.Attempts) != 1 || lease.Attempts[0].AttemptID != want {
 			t.Fatalf("lease %d = %+v, want only %s", i, lease, want)
 		}
+
 		log = append(log, events...)
 	}
 }
@@ -288,20 +339,29 @@ func TestHostileStaleAndConflictHistoryBounded(t *testing.T) {
 		PredictionsMS: []*int64{int64Ptr(100)},
 	})
 	mustApply(t, s, evs)
+
 	evs, l1, _ := queue.DecideLease(s, 1000, queue.LeaseCommand{RunnerID: "r0", RequestID: "q1"})
 	mustApply(t, s, evs)
+
 	evs, l2, _ := queue.DecideLease(s, 4000, queue.LeaseCommand{RunnerID: "r1", RequestID: "q2"})
 	mustApply(t, s, evs)
+
 	evs, _, _ = queue.DecideReport(s, 4100, queue.ReportCommand{
 		RunnerID: "r1", LeaseID: l2.LeaseID,
-		Results: []queue.ReportResult{{AttemptID: "0.2", TestIndex: 0, Generation: 2, Outcome: queue.OutcomePassed, Timed: true, DurationMS: 50}},
+		Results: []queue.ReportResult{{
+			AttemptID: "0.2", TestIndex: 0, Generation: 2,
+			Outcome: queue.OutcomePassed, Timed: true, DurationMS: 50,
+		}},
 	})
 	mustApply(t, s, evs)
 
 	for i := range 20 {
 		evs, rep, err := queue.DecideReport(s, int64(5000+i), queue.ReportCommand{
 			RunnerID: "r0", LeaseID: l1.LeaseID,
-			Results: []queue.ReportResult{{AttemptID: "0.1", TestIndex: 0, Generation: 1, Outcome: queue.OutcomePassed, Timed: true, DurationMS: int64(10 + i)}},
+			Results: []queue.ReportResult{{
+				AttemptID: "0.1", TestIndex: 0, Generation: 1,
+				Outcome: queue.OutcomePassed, Timed: true, DurationMS: int64(10 + i),
+			}},
 		})
 		if err != nil || rep.Results[0].Disposition != queue.DispositionStale {
 			t.Fatalf("stale %d: rep=%+v err=%v", i, rep, err)
@@ -331,10 +391,13 @@ func TestTooManyRunners(t *testing.T) {
 		PredictionsMS: []*int64{int64Ptr(100), int64Ptr(100), int64Ptr(100)},
 	})
 	mustApply(t, s, evs)
+
 	evs, _, _ = queue.DecideLease(s, 1000, queue.LeaseCommand{RunnerID: "r1", RequestID: "q1"})
 	mustApply(t, s, evs)
+
 	evs, _, _ = queue.DecideLease(s, 1000, queue.LeaseCommand{RunnerID: "r2", RequestID: "q2"})
 	mustApply(t, s, evs)
+
 	_, _, err := queue.DecideLease(s, 1000, queue.LeaseCommand{RunnerID: "r3", RequestID: "q3"})
 	assertQueueErr(t, err, 429, queue.ErrCodeTooManyRunners)
 }
@@ -352,8 +415,10 @@ func TestReportValidation(t *testing.T) {
 		PredictionsMS: []*int64{int64Ptr(100), int64Ptr(100)},
 	})
 	mustApply(t, s, evs)
+
 	evs, l1, _ := queue.DecideLease(s, 1000, queue.LeaseCommand{RunnerID: "r1", RequestID: "q1"})
 	mustApply(t, s, evs)
+
 	a := l1.Attempts[0]
 
 	cases := []struct {
@@ -383,7 +448,10 @@ func TestReportValidation(t *testing.T) {
 			name: "failed outcome cannot be timed",
 			cmd: queue.ReportCommand{
 				RunnerID: "r1", LeaseID: l1.LeaseID,
-				Results: []queue.ReportResult{{AttemptID: a.AttemptID, TestIndex: a.TestIndex, Generation: 1, Outcome: queue.OutcomeFailed, Timed: true, DurationMS: 10}},
+				Results: []queue.ReportResult{{
+					AttemptID: a.AttemptID, TestIndex: a.TestIndex, Generation: 1,
+					Outcome: queue.OutcomeFailed, Timed: true, DurationMS: 10,
+				}},
 			},
 			wantCode: queue.ErrCodeInvalidRequest,
 		},
@@ -392,7 +460,10 @@ func TestReportValidation(t *testing.T) {
 			name: "untimed outcome must have duration_ms 0",
 			cmd: queue.ReportCommand{
 				RunnerID: "r1", LeaseID: l1.LeaseID,
-				Results: []queue.ReportResult{{AttemptID: a.AttemptID, TestIndex: a.TestIndex, Generation: 1, Outcome: queue.OutcomePassed, Timed: false, DurationMS: 10}},
+				Results: []queue.ReportResult{{
+					AttemptID: a.AttemptID, TestIndex: a.TestIndex, Generation: 1,
+					Outcome: queue.OutcomePassed, Timed: false, DurationMS: 10,
+				}},
 			},
 			wantCode: queue.ErrCodeInvalidRequest,
 		},
@@ -401,7 +472,10 @@ func TestReportValidation(t *testing.T) {
 			name: "mismatched attempt_id string",
 			cmd: queue.ReportCommand{
 				RunnerID: "r1", LeaseID: l1.LeaseID,
-				Results: []queue.ReportResult{{AttemptID: "9.9", TestIndex: a.TestIndex, Generation: 1, Outcome: queue.OutcomePassed, Timed: true, DurationMS: 10}},
+				Results: []queue.ReportResult{{
+					AttemptID: "9.9", TestIndex: a.TestIndex, Generation: 1,
+					Outcome: queue.OutcomePassed, Timed: true, DurationMS: 10,
+				}},
 			},
 			wantCode: queue.ErrCodeInvalidRequest,
 		},
@@ -431,9 +505,13 @@ func makeListTestsFixture(t *testing.T) (*queue.State, int64) {
 	leaseAndRep := func(tLease, tRep int64, q, att string, idx int, out queue.Outcome, timed bool, ms int64) {
 		evs, l, _ := queue.DecideLease(s, tLease, queue.LeaseCommand{RunnerID: "r1", RequestID: q})
 		mustApply(t, s, evs)
+
 		evs, _, _ = queue.DecideReport(s, tRep, queue.ReportCommand{
 			RunnerID: "r1", LeaseID: l.LeaseID,
-			Results: []queue.ReportResult{{AttemptID: att, TestIndex: idx, Generation: 1, Outcome: out, Timed: timed, DurationMS: ms}},
+			Results: []queue.ReportResult{{
+				AttemptID: att, TestIndex: idx, Generation: 1,
+				Outcome: out, Timed: timed, DurationMS: ms,
+			}},
 		})
 		mustApply(t, s, evs)
 	}
@@ -580,8 +658,10 @@ func TestApplyRejectsDamagedEventsAtomically(t *testing.T) {
 			Tests: []string{"a.py", "b.py"}, PredictionsMS: []*int64{int64Ptr(100), int64Ptr(100)},
 		})
 		mustApply(t, s, evs)
+
 		evs, _, _ = queue.DecideLease(s, 1000, queue.LeaseCommand{RunnerID: "r1", RequestID: "q1"})
 		mustApply(t, s, evs)
+
 		return s
 	}
 
@@ -592,8 +672,10 @@ func TestApplyRejectsDamagedEventsAtomically(t *testing.T) {
 			Tests: []string{"a.py", "b.py", "c.py"}, PredictionsMS: []*int64{int64Ptr(100), int64Ptr(100), int64Ptr(100)},
 		})
 		mustApply(t, s, evs)
+
 		evs, _, _ = queue.DecideLease(s, 1000, queue.LeaseCommand{RunnerID: "r1", RequestID: "q1"})
 		mustApply(t, s, evs)
+
 		return s
 	}
 
@@ -627,7 +709,7 @@ func TestApplyRejectsDamagedEventsAtomically(t *testing.T) {
 		},
 
 		{
-			name:  "leased with zero attempts (events.go:258 lower)",
+			name:  "leased with zero attempts",
 			setup: makeActiveSingle,
 			ev: queue.Event{
 				Type:   queue.EventLeased,
@@ -637,7 +719,7 @@ func TestApplyRejectsDamagedEventsAtomically(t *testing.T) {
 		},
 
 		{
-			name:  "leased with attempts > MaxBatch (events.go:258 upper)",
+			name:  "leased with attempts > MaxBatch",
 			setup: makeExpiredSingle,
 			ev: queue.Event{
 				Type: queue.EventLeased, AtMS: 3600,
@@ -661,13 +743,13 @@ func TestApplyRejectsDamagedEventsAtomically(t *testing.T) {
 		},
 
 		{
-			name:  "reported with zero results (events.go:338 lower)",
+			name:  "reported with zero results",
 			setup: makeActiveSingle,
 			ev:    queue.Event{Type: queue.EventReported, AtMS: 1100, Reported: &queue.ReportedData{LeaseID: 1, RunnerID: "r1", CloseLease: true}},
 		},
 
 		{
-			name:  "reported with more results than lease attempts (events.go:338 upper)",
+			name:  "reported with more results than lease attempts",
 			setup: makeActiveSingle,
 			ev: queue.Event{
 				Type: queue.EventReported, AtMS: 1100,

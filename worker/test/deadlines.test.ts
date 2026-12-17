@@ -84,7 +84,9 @@ describe("LeaseDeadlineTracker (hibernation wake deadline rule)", () => {
           );
 
           for (const l of leases.values()) {
-            if (!l.alive) continue;
+            if (!l.alive) {
+              continue;
+            }
             const eff = restored.get(l.id)!;
             // Invariant 1: never expires before any previously promised deadline.
             expect(eff, `seed=${seed} step=${step} lease=${l.id} ttl=${ttl}: wake expired before promise`).toBeGreaterThanOrEqual(
@@ -99,7 +101,9 @@ describe("LeaseDeadlineTracker (hibernation wake deadline rule)", () => {
         } else if (roll < 0.85) {
           // Pick a random active lease and heartbeat it if still held.
           const active = Array.from(leases.values()).filter((l) => l.alive);
-          if (active.length === 0) break;
+          if (active.length === 0) {
+            break;
+          }
           const target = active[randInt(rng, active.length)]!;
           if (now >= target.effective) {
             // Lease expired: verify it did not expire before lastPromised and expired by lastRealDeadline + grace.
@@ -121,11 +125,15 @@ describe("LeaseDeadlineTracker (hibernation wake deadline rule)", () => {
             if (rng() < 0.05) {
               const seeds: ActiveLeaseSeed[] = [];
               for (const l of leases.values()) {
-                if (l.alive) seeds.push({ leaseID: l.id, grantedDeadlineMS: l.granted });
+                if (l.alive) {
+                  seeds.push({ leaseID: l.id, grantedDeadlineMS: l.granted });
+                }
               }
               const restored = tracker.restoreOnWake(seeds, storedMeta, ttl);
               for (const l of leases.values()) {
-                if (l.alive) l.effective = restored.get(l.id)!;
+                if (l.alive) {
+                  l.effective = restored.get(l.id)!;
+                }
               }
               continue;
             }
@@ -165,11 +173,15 @@ describe("LeaseDeadlineTracker (hibernation wake deadline rule)", () => {
       while (true) {
         const seeds: ActiveLeaseSeed[] = [];
         for (const l of leases.values()) {
-          if (l.alive) seeds.push({ leaseID: l.id, grantedDeadlineMS: l.granted });
+          if (l.alive) {
+            seeds.push({ leaseID: l.id, grantedDeadlineMS: l.granted });
+          }
         }
         const restored = tracker.restoreOnWake(seeds, storedMeta, ttl);
         for (const l of leases.values()) {
-          if (!l.alive) continue;
+          if (!l.alive) {
+            continue;
+          }
           const eff = restored.get(l.id)!;
           expect(eff).toBeLessThanOrEqual(l.lastRealDeadline + grace);
           if (t >= eff) {
@@ -177,7 +189,9 @@ describe("LeaseDeadlineTracker (hibernation wake deadline rule)", () => {
             tracker.onClose(l.id);
           }
         }
-        if (t >= targetTime) break;
+        if (t >= targetTime) {
+          break;
+        }
         t = Math.min(targetTime, t + 10_000);
       }
 
@@ -224,7 +238,7 @@ describe("LeaseDeadlineTracker (hibernation wake deadline rule)", () => {
     expect(storedMeta).not.toBeNull();
   });
 
-  it("handles boundary conditions, unknown leases, and corrupt meta rows", () => {
+  it("persists extensions only beyond the grace period and rejects closed leases", () => {
     const tracker = new LeaseDeadlineTracker();
     // Exact boundary: ttl=10001 -> grace=5000. Granted at t=0 -> dl=10001.
     tracker.onGrant(1, 10_001);
@@ -241,8 +255,10 @@ describe("LeaseDeadlineTracker (hibernation wake deadline rule)", () => {
     // Closed lease cannot be extended.
     tracker.onClose(1);
     expect(() => tracker.planExtend(1, 6_000, 10_001)).toThrow(/not active/);
+  });
 
-    // restoreOnWake clears stale previous leases and ignores storedMeta entries <= grantedDeadlineMS.
+  it("clears stale leases and ignores stored deadlines earlier than the grant on wake", () => {
+    const tracker = new LeaseDeadlineTracker();
     tracker.onGrant(99, 50_000);
     const restored = tracker.restoreOnWake(
       [{ leaseID: 2, grantedDeadlineMS: 20_000 }],
@@ -253,29 +269,32 @@ describe("LeaseDeadlineTracker (hibernation wake deadline rule)", () => {
     expect(restored.has(1)).toBe(false);
     // Lease 99 must have been cleared on restoreOnWake so it never leaks into later snapshots.
     expect(tracker.planExtend(2, 16_000, 10_001)).toEqual({ "2": 26_001 });
+  });
 
-    // Monotonic base & uncommitted planExtend rollback:
-    // If lease 2 gets an earlier timestamp, base must not move backwards; and if lease 2's
-    // non-null snapshot is NOT committed, another lease's snapshot must not include it.
-    const t2 = new LeaseDeadlineTracker();
-    t2.onGrant(1, 10_000);
-    t2.onGrant(2, 10_000);
-    expect(t2.planExtend(1, 4_000, 10_000)).toBeNull(); // base[1] = 14_000 (within grace 15_000)
-    expect(t2.planExtend(1, 1_000, 10_000)).toBeNull(); // backward clock: base[1] must stay 14_000
+  it("keeps committed deadlines monotonic across clock rollback and failed writes", () => {
+    const tracker = new LeaseDeadlineTracker();
+    tracker.onGrant(1, 10_000);
+    tracker.onGrant(2, 10_000);
+    expect(tracker.planExtend(1, 4_000, 10_000)).toBeNull(); // base[1] = 14_000 (within grace 15_000)
+    expect(tracker.planExtend(1, 1_000, 10_000)).toBeNull(); // backward clock: base[1] must stay 14_000
     // Lease 1 requests write (16_000 > 15_000) but caller does NOT commitPersist (simulating failed write).
-    expect(t2.planExtend(1, 6_000, 10_000)).toEqual({ "1": 16_000, "2": 10_000 });
+    expect(tracker.planExtend(1, 6_000, 10_000)).toEqual({ "1": 16_000, "2": 10_000 });
     // Lease 2 triggers a write: snapshot must see lease 1's committed base (14_000), not uncommitted 16_000.
-    expect(t2.planExtend(2, 6_000, 10_000)).toEqual({ "1": 14_000, "2": 16_000 });
+    expect(tracker.planExtend(2, 6_000, 10_000)).toEqual({ "1": 14_000, "2": 16_000 });
+  });
 
-    // parseSerializedDeadlines validation.
-    expect(parseSerializedDeadlines(null)).toBeNull();
-    expect(parseSerializedDeadlines("")).toBeNull();
-    expect(() => parseSerializedDeadlines("[]")).toThrow();
-    expect(() => parseSerializedDeadlines("null")).toThrow();
-    expect(() => parseSerializedDeadlines("123")).toThrow();
-    expect(() => parseSerializedDeadlines('{"1": -5}')).toThrow();
-    expect(() => parseSerializedDeadlines('{"1": 1.5}')).toThrow();
-    expect(() => parseSerializedDeadlines('{"1": "bad"}')).toThrow();
+  it.each([null, ""])("treats %j as missing deadline metadata", (raw) => {
+    expect(parseSerializedDeadlines(raw)).toBeNull();
+  });
+
+  it.each(["[]", "null", "123", '{"1": -5}', '{"1": 1.5}', '{"1": "bad"}'])(
+    "rejects corrupt deadline metadata %s",
+    (raw) => {
+      expect(() => parseSerializedDeadlines(raw)).toThrow();
+    },
+  );
+
+  it("parses stored deadlines by lease ID", () => {
     expect(parseSerializedDeadlines('{"1": 12345}')).toEqual({ "1": 12345 });
   });
 });

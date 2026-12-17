@@ -50,7 +50,10 @@ func benchmarkSplit(b *testing.B, withHistory bool) {
 // BenchmarkEstimate measures one complete sweep over an inventory and decoded history.
 func BenchmarkEstimate(b *testing.B) {
 	for _, size := range []struct{ tests, machines int }{
-		{100, 8}, {10_000, 32}, {50_000, 64}, {split.MaxTests, split.MaxMachines},
+		{100, 8},
+		{10_000, 32},
+		{50_000, 64},
+		{split.MaxTests, split.MaxMachines},
 	} {
 		b.Run(fmt.Sprintf("%d/%d", size.tests, size.machines), func(b *testing.B) {
 			r := rand.New(rand.NewPCG(1, 2))

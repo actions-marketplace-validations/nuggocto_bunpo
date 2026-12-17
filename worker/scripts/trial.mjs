@@ -41,14 +41,20 @@ function validateBaseURL(u) {
   } catch {
     die(`invalid BUNPO_QUEUE_URL: ${JSON.stringify(u)}`);
   }
-  if (parsed.protocol === "https:") return parsed.origin + parsed.pathname.replace(/\/+$/, "");
+
+  if (parsed.protocol === "https:") {
+    return parsed.origin + parsed.pathname.replace(/\/+$/, "");
+  }
+
   if (parsed.protocol === "http:") {
     const h = parsed.hostname;
     if (h === "localhost" || h === "127.0.0.1" || h === "::1" || h === "[::1]") {
       return parsed.origin + parsed.pathname.replace(/\/+$/, "");
     }
+
     die(`refusing non-https BUNPO_QUEUE_URL outside loopback: ${u}`);
   }
+
   die(`unsupported URL scheme in BUNPO_QUEUE_URL: ${parsed.protocol}`);
 }
 
@@ -78,6 +84,7 @@ function classifyError(status, text, json, err) {
     if (err.name === "TimeoutError" || err.name === "AbortError") {
       return { kind: "network_error", detail: `request timed out after ${FETCH_TIMEOUT_MS / 1000}s` };
     }
+
     return { kind: "network_error", detail: err.cause?.code || err.message || String(err) };
   }
 
@@ -121,7 +128,10 @@ function classifyError(status, text, json, err) {
 }
 
 function formatFailure(r, fallback) {
-  if (r.failure) return `${r.failure.kind} - ${r.failure.detail}`;
+  if (r.failure) {
+    return `${r.failure.kind} - ${r.failure.detail}`;
+  }
+
   return fallback || `HTTP ${r.status}: ${(r.text || "").slice(0, 160)}`;
 }
 
@@ -131,8 +141,13 @@ async function req(method, path, { token = "", body = undefined } = {}) {
   }
   requestCount++;
   const headers = {};
-  if (token) headers["Authorization"] = `Bearer ${token}`;
-  if (body !== undefined) headers["Content-Type"] = "application/json; charset=utf-8";
+  if (token) {
+    headers["Authorization"] = `Bearer ${token}`;
+  }
+
+  if (body !== undefined) {
+    headers["Content-Type"] = "application/json; charset=utf-8";
+  }
 
   const t0 = performance.now();
   let resp;
@@ -148,6 +163,7 @@ async function req(method, path, { token = "", body = undefined } = {}) {
     const ms = Math.round(performance.now() - t0);
     return { ok: false, status: 0, ms, headers: new Headers(), text: "", json: null, failure: classifyError(0, "", null, err) };
   }
+
   const text = await resp.text();
   const ms = Math.round(performance.now() - t0);
 
@@ -173,14 +189,21 @@ function makeTests(n) {
     tests[i] = `tests/suite_${String(Math.floor(i / 100)).padStart(3, "0")}/test_${String(i).padStart(5, "0")}.py`;
     preds[i] = 100 + (i % 50) * 10;
   }
+
   return { tests, preds };
 }
 
 // Only sizes above the default 5,000 limit may skip, and only when the server
 // explicitly reports the MAX_TESTS over-limit message.
 function isMaxTestsLimitRejection(size, r) {
-  if (size <= 5000) return false;
-  if (r.status !== 400 || r.json?.error?.code !== "invalid_request") return false;
+  if (size <= 5000) {
+    return false;
+  }
+
+  if (r.status !== 400 || r.json?.error?.code !== "invalid_request") {
+    return false;
+  }
+
   const msg = String(r.json?.error?.message || "");
   return /tests has \d+ entries, over limit \d+/i.test(msg);
 }
@@ -189,7 +212,10 @@ const runTag = `${Date.now().toString(36)}-${Math.floor(Math.random() * 1e6).toS
 let overallFailed = false;
 
 function record(name, pass, detail) {
-  if (!pass) overallFailed = true;
+  if (!pass) {
+    overallFailed = true;
+  }
+
   console.log(`[${pass ? "PASS" : "FAIL"}] ${name}: ${detail}`);
 }
 
@@ -246,6 +272,7 @@ for (const n of SIZES) {
     console.log(`[SKIP] size-${n}: server MAX_TESTS rejected ${n} tests (${initR.json.error.message})`);
     continue;
   }
+
   if (initR.status !== 200) {
     row.init = `${initR.ms}ms`;
     row.verdict = `FAIL (${initR.failure?.kind || initR.status})`;
@@ -253,6 +280,7 @@ for (const n of SIZES) {
     record(`size-${n}`, false, `init failed: ${formatFailure(initR)}`);
     continue;
   }
+
   row.init = `${initR.ms}ms`;
 
   const leaseR = await req("POST", `/api/v1/builds/${bid}/lease`, {
@@ -266,6 +294,7 @@ for (const n of SIZES) {
     record(`size-${n}`, false, `lease failed: ${formatFailure(leaseR)}`);
     continue;
   }
+
   row.lease = `${leaseR.ms}ms`;
 
   const repResults = leaseR.json.attempts.map((a) => ({
@@ -287,6 +316,7 @@ for (const n of SIZES) {
     record(`size-${n}`, false, `report failed: ${formatFailure(repR)}`);
     continue;
   }
+
   row.report = `${repR.ms}ms`;
 
   const stR = await req("GET", `/api/v1/builds/${bid}`, { token: readToken });
@@ -297,6 +327,7 @@ for (const n of SIZES) {
     record(`size-${n}`, false, `status failed: ${formatFailure(stR, `unexpected counts: ${JSON.stringify(stR.json?.counts)}`)}`);
     continue;
   }
+
   row.status = `${stR.ms}ms`;
 
   const listR = await req("GET", "/api/v1/builds", { token: readToken });
@@ -308,6 +339,7 @@ for (const n of SIZES) {
     record(`size-${n}`, false, `list failed: ${formatFailure(listR, `build ${bid} not in /api/v1/builds`)}`);
     continue;
   }
+
   row.list = `${listR.ms}ms`;
 
   // Idle >10s so Cloudflare hibernates the DO, then measure cold wake replay.
@@ -320,6 +352,7 @@ for (const n of SIZES) {
     record(`size-${n}`, false, `wake failed: ${formatFailure(wakeR, `unexpected counts: ${JSON.stringify(wakeR.json?.counts)}`)}`);
     continue;
   }
+
   row.wake = `${wakeR.ms}ms`;
   sizeRows.push(row);
   record(`size-${n}`, true, `init=${row.init} lease=${row.lease} report=${row.report} status=${row.status} list=${row.list} wake=${row.wake}`);
@@ -347,7 +380,10 @@ for (const n of SIZES) {
       body: { version: 1, runner_id: "retry-r0", machine_index: 0, request_id: "q1" },
     });
     ok = l1.status === 200 && l1.json?.attempts?.[0]?.generation === 1;
-    if (!ok) detail = `lease1: ${formatFailure(l1)}`;
+    if (!ok) {
+      detail = `lease1: ${formatFailure(l1)}`;
+    }
+
     if (ok) {
       const a1 = l1.json.attempts[0];
       const r1 = await req("POST", `/api/v1/builds/${bid}/report`, {
@@ -369,7 +405,9 @@ for (const n of SIZES) {
         },
       });
       ok = r1.status === 200 && r1.json?.verdict === "running";
-      if (!ok) detail = `report1: ${formatFailure(r1)}`;
+      if (!ok) {
+        detail = `report1: ${formatFailure(r1)}`;
+      }
     }
 
     if (ok) {
@@ -378,7 +416,10 @@ for (const n of SIZES) {
         body: { version: 1, runner_id: "retry-r0", machine_index: 0, request_id: "q2" },
       });
       ok = l2.status === 200 && l2.json?.attempts?.[0]?.generation === 2;
-      if (!ok) detail = `lease2: ${formatFailure(l2)}`;
+      if (!ok) {
+        detail = `lease2: ${formatFailure(l2)}`;
+      }
+
       if (ok) {
         const a2 = l2.json.attempts[0];
         const r2 = await req("POST", `/api/v1/builds/${bid}/report`, {
@@ -404,6 +445,7 @@ for (const n of SIZES) {
       }
     }
   }
+
   record("retry-behavior", ok, detail);
 }
 
@@ -431,7 +473,10 @@ for (const n of SIZES) {
       body: { version: 1, runner_id: "dead-r0", machine_index: 0, request_id: "dead-q1" },
     });
     ok = deadLease.status === 200 && deadLease.json?.status === "leased";
-    if (!ok) detail = `dead lease: ${formatFailure(deadLease)}`;
+    if (!ok) {
+      detail = `dead lease: ${formatFailure(deadLease)}`;
+    }
+
     if (ok) {
       // Wait 11s so a Cloudflare DO hibernates (>10s) and the 10s lease TTL elapses;
       // on wake the server adds floor(TTL/2) grace, so the survivor can take over
@@ -451,6 +496,7 @@ for (const n of SIZES) {
         }
         await sleep(DEAD_POLL_INTERVAL_MS);
       }
+
       if (!reassigned) {
         ok = false;
         detail = `lease not reassigned after ${elapsedMS} ms`;
@@ -489,6 +535,7 @@ for (const n of SIZES) {
       }
     }
   }
+
   record("dead-runner-reassignment", ok, detail);
 }
 
@@ -505,16 +552,24 @@ for (const n of SIZES) {
   const bad = [];
   for (const [p, wantCache] of checks) {
     const r = await req("GET", p);
-    if (r.status !== 200) bad.push(`${p}: ${formatFailure(r)}`);
-    else if (r.headers.get("content-security-policy") !== EXPECTED_CSP) bad.push(`${p}: CSP mismatch`);
-    else if (r.headers.get("x-content-type-options") !== "nosniff") bad.push(`${p}: missing nosniff`);
-    else if (r.headers.get("referrer-policy") !== "no-referrer") bad.push(`${p}: missing no-referrer`);
-    else if (r.headers.get("cache-control") !== wantCache) bad.push(`${p}: cache-control=${r.headers.get("cache-control")}`);
+    if (r.status !== 200) {
+      bad.push(`${p}: ${formatFailure(r)}`);
+    } else if (r.headers.get("content-security-policy") !== EXPECTED_CSP) {
+      bad.push(`${p}: CSP mismatch`);
+    } else if (r.headers.get("x-content-type-options") !== "nosniff") {
+      bad.push(`${p}: missing nosniff`);
+    } else if (r.headers.get("referrer-policy") !== "no-referrer") {
+      bad.push(`${p}: missing no-referrer`);
+    } else if (r.headers.get("cache-control") !== wantCache) {
+      bad.push(`${p}: cache-control=${r.headers.get("cache-control")}`);
+    }
   }
+
   const r404 = await req("GET", "/_headers");
   if (r404.status !== 404 || r404.json?.error?.code !== "not_found") {
     bad.push(`/_headers: expected JSON 404, got ${formatFailure(r404)}`);
   }
+
   record("dashboard-headers", bad.length === 0, bad.length === 0 ? "all 6 assets + /_headers 404 verified" : bad.join("; "));
 }
 

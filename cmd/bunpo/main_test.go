@@ -1023,6 +1023,12 @@ func TestExitCodes(t *testing.T) {
 		return append([]string{"split", "--dir", "DIR", "--dir", dir}, extra...)
 	}
 
+	workerArgs := func(flags ...string) []string {
+		args := []string{"--queue", "http://127.0.0.1:8080", "--build", "b1", "--total", "1", "--report", "r.xml"}
+		args = append(args, flags...)
+		return append(args, "--", "true")
+	}
+
 	queueEnv := func(k string) string {
 		switch k {
 		case "BUNPO_QUEUE_TOKEN":
@@ -1097,11 +1103,7 @@ func TestExitCodes(t *testing.T) {
 			queueEnv, 2,
 		},
 
-		{
-			"queue bad format", suite,
-			[]string{"--queue", "http://127.0.0.1:8080", "--build", "b1", "--total", "1", "--report", "r.xml", "--format", "yaml", "--", "true"},
-			queueEnv, 2,
-		},
+		{"queue bad format", suite, workerArgs("--format", "yaml"), queueEnv, 2},
 
 		{
 			"queue total 0", suite,
@@ -1115,31 +1117,15 @@ func TestExitCodes(t *testing.T) {
 			queueEnv, 2,
 		},
 
-		{
-			"queue minimum -1ms", suite,
-			[]string{"--queue", "http://127.0.0.1:8080", "--build", "b1", "--total", "1", "--report", "r.xml", "--min-batch-duration", "-1ms", "--", "true"},
-			queueEnv, 2,
-		},
-		{
-			"queue minimum 1.5ms", suite,
-			[]string{"--queue", "http://127.0.0.1:8080", "--build", "b1", "--total", "1", "--report", "r.xml", "--min-batch-duration", "1.5ms", "--", "true"},
-			queueEnv, 2,
-		},
-		{
-			"queue minimum 24h1ms", suite,
-			[]string{"--queue", "http://127.0.0.1:8080", "--build", "b1", "--total", "1", "--report", "r.xml", "--min-batch-duration", "24h1ms", "--", "true"},
-			queueEnv, 2,
-		},
+		{"queue minimum -1ms", suite, workerArgs("--min-batch-duration", "-1ms"), queueEnv, 2},
+		{"queue minimum 1.5ms", suite, workerArgs("--min-batch-duration", "1.5ms"), queueEnv, 2},
+		{"queue minimum 24h1ms", suite, workerArgs("--min-batch-duration", "24h1ms"), queueEnv, 2},
 		{
 			"queue minimum with status", "",
 			[]string{"--queue", "http://127.0.0.1:8080", "--build", "b1", "--status", "--min-batch-duration", "0"},
 			queueEnv, 2,
 		},
-		{
-			"queue lease-ttl 0", suite,
-			[]string{"--queue", "http://127.0.0.1:8080", "--build", "b1", "--total", "1", "--report", "r.xml", "--lease-ttl", "0s", "--", "true"},
-			queueEnv, 2,
-		},
+		{"queue lease-ttl 0", suite, workerArgs("--lease-ttl", "0s"), queueEnv, 2},
 
 		{
 			"queue no command after --", suite,

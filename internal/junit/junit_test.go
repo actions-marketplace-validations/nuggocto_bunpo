@@ -229,9 +229,21 @@ func TestReadLines(t *testing.T) {
 }
 
 func TestReadLinesRejects(t *testing.T) {
-	for _, line := range []string{"tests/a.py", "tests/a.py -5", "tests/a.py +5", "tests/a.py 1.5", "tests/a.py 2592000001", " 12"} {
-		if _, err := junit.ReadLines(strings.NewReader(line)); !errors.Is(err, junit.ErrInvalidReport) {
-			t.Fatalf("ReadLines(%q): error = %v; want %v", line, err, junit.ErrInvalidReport)
-		}
+	tests := []struct{ name, line string }{
+		{"missing duration", "tests/a.py"},
+		{"negative duration", "tests/a.py -5"},
+		{"explicit plus sign", "tests/a.py +5"},
+		{"fractional duration", "tests/a.py 1.5"},
+		{"duration over limit", "tests/a.py 2592000001"},
+		{"missing path", " 12"},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := junit.ReadLines(strings.NewReader(tc.line))
+			if !errors.Is(err, junit.ErrInvalidReport) {
+				t.Fatalf("ReadLines(%q): error = %v; want %v", tc.line, err, junit.ErrInvalidReport)
+			}
+		})
 	}
 }

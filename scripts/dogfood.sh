@@ -19,7 +19,9 @@ fi
 packages | bunpo split >mine.txt
 
 mine=()
-while IFS= read -r pkg; do mine+=("$pkg"); done <mine.txt
+while IFS= read -r pkg; do
+	mine+=("$pkg")
+done <mine.txt
 
 # Given no packages, go test would test the current directory instead.
 if [ "${#mine[@]}" -eq 0 ]; then

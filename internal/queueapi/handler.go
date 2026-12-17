@@ -167,7 +167,11 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// Authenticate every /api/v1/... request before checking routes, builds, or reading bodies.
 	role := h.authenticate(r)
 	if role == roleNone {
-		writeAPIError(w, &APIError{HTTPStatus: http.StatusUnauthorized, Code: ErrCodeUnauthorized, Message: "missing or invalid bearer token"})
+		writeAPIError(w, &APIError{
+			HTTPStatus: http.StatusUnauthorized,
+			Code:       ErrCodeUnauthorized,
+			Message:    "missing or invalid bearer token",
+		})
 		return
 	}
 
@@ -750,7 +754,11 @@ func (h *Handler) persistAndApply(ctx context.Context, buildID string, entry *bu
 		}
 
 		entry.broken = true
-		h.logger.Error("event append failed with uncertain write state; marking build broken", "build_id", buildID, "events", len(events), "err", err)
+		h.logger.Error("event append failed with uncertain write state; marking build broken",
+			"build_id", buildID,
+			"events", len(events),
+			"err", err,
+		)
 		return &APIError{
 			HTTPStatus: http.StatusInternalServerError,
 			Code:       ErrCodeInternalError,

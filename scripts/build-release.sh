@@ -39,7 +39,10 @@ for target in "${targets[@]}"; do
 		# not run on a clean checkout of that tag.
 		if [[ $version == v* ]]; then
 			stamped=$(go version -m "$bin" | awk '$1 == "mod" { print $3 }')
-			[ "$stamped" = "$version" ] || { echo "$bin reports $stamped, want $version" >&2; exit 1; }
+			if [ "$stamped" != "$version" ]; then
+				echo "$bin reports $stamped, want $version" >&2
+				exit 1
+			fi
 		fi
 	done
 done

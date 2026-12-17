@@ -90,11 +90,20 @@ func EncodeManifest(m Manifest) ([]byte, error) {
 	if m.Speed == "" {
 		m.Speed = split.UnitSpeed.Text
 	}
+
 	if err := m.validate(); err != nil {
 		return nil, err
 	}
 
-	return jsonfile.Encode("manifest", manifestJSON{FormatVersion, &m.Index, &m.Machines, &m.RunID, &m.Speed, &m.Digest, nonNil(m.Tests)}, MaxFileBytes)
+	return jsonfile.Encode("manifest", manifestJSON{
+		Version:  FormatVersion,
+		Index:    &m.Index,
+		Machines: &m.Machines,
+		RunID:    &m.RunID,
+		Speed:    &m.Speed,
+		Digest:   &m.Digest,
+		Tests:    nonNil(m.Tests),
+	}, MaxFileBytes)
 }
 
 func DecodeManifest(data []byte) (Manifest, error) {
@@ -114,7 +123,15 @@ func DecodeManifest(data []byte) (Manifest, error) {
 		return Manifest{}, err
 	}
 
-	m := Manifest{Index: *raw.Index, Machines: *raw.Machines, RunID: *raw.RunID, Speed: *raw.Speed, Digest: *raw.Digest, Tests: raw.Tests}
+	m := Manifest{
+		Index:    *raw.Index,
+		Machines: *raw.Machines,
+		RunID:    *raw.RunID,
+		Speed:    *raw.Speed,
+		Digest:   *raw.Digest,
+		Tests:    raw.Tests,
+	}
+
 	if err := m.validate(); err != nil {
 		return Manifest{}, err
 	}
@@ -129,6 +146,7 @@ func EncodePlan(p Plan) ([]byte, error) {
 			p.Speeds[i] = split.UnitSpeed.Text
 		}
 	}
+
 	if err := p.validate(); err != nil {
 		return nil, err
 	}
@@ -138,7 +156,14 @@ func EncodePlan(p Plan) ([]byte, error) {
 		shards[i] = nonNil(s)
 	}
 
-	return jsonfile.Encode("plan", planJSON{FormatVersion, &p.Machines, &p.RunID, p.Speeds, &p.Digest, shards}, MaxFileBytes)
+	return jsonfile.Encode("plan", planJSON{
+		Version:  FormatVersion,
+		Machines: &p.Machines,
+		RunID:    &p.RunID,
+		Speeds:   p.Speeds,
+		Digest:   &p.Digest,
+		Shards:   shards,
+	}, MaxFileBytes)
 }
 
 func DecodePlan(data []byte) (Plan, error) {
@@ -163,7 +188,14 @@ func DecodePlan(data []byte) (Plan, error) {
 		}
 	}
 
-	p := Plan{Machines: *raw.Machines, RunID: *raw.RunID, Speeds: raw.Speeds, Digest: *raw.Digest, Shards: raw.Shards}
+	p := Plan{
+		Machines: *raw.Machines,
+		RunID:    *raw.RunID,
+		Speeds:   raw.Speeds,
+		Digest:   *raw.Digest,
+		Shards:   raw.Shards,
+	}
+
 	if err := p.validate(); err != nil {
 		return Plan{}, err
 	}
@@ -181,7 +213,13 @@ func EncodeRunReport(r RunReport) ([]byte, error) {
 		tests[id] = observationJSON{Timed: &o.Timed, MS: &o.MS}
 	}
 
-	return jsonfile.Encode("run report", reportJSON{FormatVersion, &r.Index, &r.Machines, &r.RunID, tests}, MaxFileBytes)
+	return jsonfile.Encode("run report", reportJSON{
+		Version:  FormatVersion,
+		Index:    &r.Index,
+		Machines: &r.Machines,
+		RunID:    &r.RunID,
+		Tests:    tests,
+	}, MaxFileBytes)
 }
 
 func DecodeRunReport(data []byte) (RunReport, error) {
@@ -199,7 +237,13 @@ func DecodeRunReport(data []byte) (RunReport, error) {
 		return RunReport{}, err
 	}
 
-	r := RunReport{Index: *raw.Index, Machines: *raw.Machines, RunID: *raw.RunID, Tests: make(timing.Report, len(raw.Tests))}
+	r := RunReport{
+		Index:    *raw.Index,
+		Machines: *raw.Machines,
+		RunID:    *raw.RunID,
+		Tests:    make(timing.Report, len(raw.Tests)),
+	}
+
 	var firstBadID string
 	var firstErr error
 	for id, o := range raw.Tests {

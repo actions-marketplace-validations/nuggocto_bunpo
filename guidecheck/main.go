@@ -878,9 +878,9 @@ func check(dir string, r runner, g guide, s scenario, renv execEnv) error {
 	}
 
 	if s.subfile {
-		if err := verifySubfileTimings(filepath.Join(final, ".bunpo", "timings.json"), r.subfile.dominantPath, []string{r.subfile.failingID, r.subfile.skippedID}); err != nil {
-			return err
-		}
+		timings := filepath.Join(final, ".bunpo", "timings.json")
+		untimedIDs := []string{r.subfile.failingID, r.subfile.skippedID}
+		return verifySubfileTimings(timings, r.subfile.dominantPath, untimedIDs)
 	}
 
 	return nil

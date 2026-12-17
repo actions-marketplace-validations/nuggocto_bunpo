@@ -35,6 +35,7 @@ function resetBuildState() {
   ui.nextCursor = null;
   ui.testsPages = 0;
   ui.testsLoadingCursor = null;
+
   ui.tlTests = [];
   ui.tlCursor = null;
   ui.tlPages = 0;
@@ -49,6 +50,7 @@ function clearBuildPanels() {
   ]) {
     $(id).replaceChildren();
   }
+
   $("conflicts-panel").hidden = true;
   $("lease-detail").hidden = true;
   $("slowest-empty").hidden = true;
@@ -63,8 +65,14 @@ async function apiFetch(path) {
     headers: { Authorization: `Bearer ${getToken()}` },
     cache: "no-store",
   });
+
   let body = null;
-  try { body = await resp.json(); } catch { body = null; }
+  try {
+    body = await resp.json();
+  } catch {
+    body = null;
+  }
+
   if (!resp.ok) {
     const retryAfterSec = Number(resp.headers.get("Retry-After") || "0");
     const err = new Error(body?.error?.message || `HTTP ${resp.status}`);
@@ -72,6 +80,7 @@ async function apiFetch(path) {
     err.retryAfterMS = Number.isFinite(retryAfterSec) && retryAfterSec > 0 ? retryAfterSec * 1_000 : 0;
     throw err;
   }
+
   return body;
 }
 
@@ -79,14 +88,23 @@ const loader = createGuardedLoader(apiFetch);
 
 function el(tag, className, text) {
   const node = document.createElement(tag);
-  if (className) node.className = className;
-  if (text !== undefined) node.textContent = String(text);
+  if (className) {
+    node.className = className;
+  }
+
+  if (text !== undefined) {
+    node.textContent = String(text);
+  }
+
   return node;
 }
 
 function svgEl(tag, attrs) {
   const node = document.createElementNS(SVG_NS, tag);
-  for (const [k, v] of Object.entries(attrs)) node.setAttribute(k, String(v));
+  for (const [k, v] of Object.entries(attrs)) {
+    node.setAttribute(k, String(v));
+  }
+
   return node;
 }
 
@@ -96,7 +114,10 @@ function badge(status) {
 }
 
 function announce(msg) {
-  if (!msg || msg === ui.announced) return;
+  if (!msg || msg === ui.announced) {
+    return;
+  }
+
   ui.announced = msg;
   $("live-status").textContent = msg;
 }
@@ -108,39 +129,62 @@ function showError(msg) {
 }
 
 function getToken() {
-  try { return sessionStorage.getItem(TOKEN_KEY) || ""; } catch { return ""; }
+  try {
+    return sessionStorage.getItem(TOKEN_KEY) || "";
+  } catch {
+    return "";
+  }
 }
 
 function testsQuery(cursor) {
   let qs = `cursor=${cursor}&limit=${PAGE_LIMIT}`;
-  if (ui.filter === "problems") qs += "&state=failed,unresolved";
-  else if (ui.filter === "retried") qs += "&retried=true";
+  if (ui.filter === "problems") {
+    qs += "&state=failed,unresolved";
+  } else if (ui.filter === "retried") {
+    qs += "&retried=true";
+  }
+
   return qs;
 }
 
 function dispatchPoll(ev) {
   const res = pollStep(ui.poll, { ...ev, nowMS: Date.now() });
   ui.poll = res.state;
+
   for (const a of res.actions) {
     if (a.type === "cancel" && ui.timer !== null) {
       clearTimeout(ui.timer);
       ui.timer = null;
     } else if (a.type === "schedule") {
-      if (ui.timer !== null) clearTimeout(ui.timer);
-      ui.timer = setTimeout(() => { ui.timer = null; dispatchPoll({ type: "tick" }); }, a.delayMS);
+      if (ui.timer !== null) {
+        clearTimeout(ui.timer);
+      }
+
+      ui.timer = setTimeout(() => {
+        ui.timer = null;
+        dispatchPoll({ type: "tick" });
+      }, a.delayMS);
     } else if (a.type === "fetch") {
       void refreshActiveBuild(false);
     }
   }
+
   const label = $("refresh-state");
-  if (!getToken() || !ui.buildID) label.textContent = "";
-  else if (ui.poll.inFlight) label.textContent = "Refreshing…";
-  else if (ui.poll.active && ui.poll.visible) {
+  if (!getToken() || !ui.buildID) {
+    label.textContent = "";
+  } else if (ui.poll.inFlight) {
+    label.textContent = "Refreshing…";
+  } else if (ui.poll.active && ui.poll.visible) {
     label.textContent = ui.poll.failures > 0 ? `Backing off (${ui.poll.failures})` : `Auto-refresh ${BASE_POLL_MS / 1000}s`;
-  } else if (ui.poll.active) label.textContent = "Paused (tab hidden)";
-  else if (ui.poll.stoppedReason === "finished") label.textContent = "Finished";
-  else if (ui.poll.stoppedReason) label.textContent = "Auto-refresh stopped";
-  else label.textContent = "";
+  } else if (ui.poll.active) {
+    label.textContent = "Paused (tab hidden)";
+  } else if (ui.poll.stoppedReason === "finished") {
+    label.textContent = "Finished";
+  } else if (ui.poll.stoppedReason) {
+    label.textContent = "Auto-refresh stopped";
+  } else {
+    label.textContent = "";
+  }
 }
 
 function showView(name) {
@@ -155,7 +199,12 @@ function showView(name) {
 function signOut(message) {
   loader.invalidate();
   dispatchPoll({ type: "stop", reason: "signout" });
-  try { sessionStorage.removeItem(TOKEN_KEY); } catch { /* ignore storage errors */ }
+  try {
+    sessionStorage.removeItem(TOKEN_KEY);
+  } catch {
+    /* ignore storage errors */
+  }
+
   ui.buildID = null;
   ui.announced = "";
   resetBuildState();
@@ -168,12 +217,18 @@ function signOut(message) {
   $("token-input").value = "";
   showView("auth");
   showError(message || "");
-  if (message) announce(message);
+  if (message) {
+    announce(message);
+  }
+
   $("token-input").focus();
 }
 
 function navigate(path, push = true) {
-  if (push && window.location.pathname !== path) window.history.pushState(null, "", path);
+  if (push && window.location.pathname !== path) {
+    window.history.pushState(null, "", path);
+  }
+
   void renderRoute();
 }
 
@@ -186,6 +241,7 @@ async function renderRoute() {
     showView("auth");
     return;
   }
+
   const route = parseRoute(window.location.pathname);
   if (route.view === "build") {
     ui.buildID = route.buildID;
@@ -193,16 +249,25 @@ async function renderRoute() {
     await loadBuild(route.buildID, gen);
     return;
   }
+
   ui.buildID = null;
   showView("builds");
-  if (route.view === "not_found") showError("Page not found. Showing recent builds.");
+  if (route.view === "not_found") {
+    showError("Page not found. Showing recent builds.");
+  }
   await loadBuilds(gen);
 }
 
 async function loadBuilds(gen) {
   const res = await loader.fetch("/api/v1/builds", gen);
-  if (res.stale) return;
-  if (!res.ok) return handleFetchError(res.error, null);
+  if (res.stale) {
+    return;
+  }
+
+  if (!res.ok) {
+    return handleFetchError(res.error, null);
+  }
+
   const rows = sortBuilds(res.value.builds || []);
   $("builds-count").textContent = `${rows.length} build${rows.length === 1 ? "" : "s"}`;
   const tbody = $("builds-tbody");
@@ -212,12 +277,18 @@ async function loadBuilds(gen) {
     const tr = el("tr");
     const link = el("a", "mono break-word", b.build_id);
     link.setAttribute("href", buildPath(b.build_id));
-    link.addEventListener("click", (e) => { e.preventDefault(); navigate(buildPath(b.build_id)); });
+    link.addEventListener("click", (e) => {
+      e.preventDefault();
+      navigate(buildPath(b.build_id));
+    });
     const tdID = el("td");
     tdID.append(link);
     const tdV = el("td");
     tdV.append(badge(b.verdict));
-    if (b.has_conflicts) tdV.append(el("span", "muted", " (conflict)"));
+    if (b.has_conflicts) {
+      tdV.append(el("span", "muted", " (conflict)"));
+    }
+
     const dur = b.finished_at_ms ? formatDuration(b.finished_at_ms - b.created_at_ms) : "Running";
     tr.append(
       tdID,
@@ -230,6 +301,7 @@ async function loadBuilds(gen) {
     );
     tbody.append(tr);
   }
+
   announce(`Loaded ${rows.length} recent builds.`);
 }
 
@@ -245,8 +317,14 @@ async function loadBuild(buildID, gen) {
     ui.status = st;
     renderBuildSummary(st);
   }, () => seq === ui.filterSeq);
-  if (res.stale) return;
-  if (!res.ok) return handleFetchError(res.error, "initial_error");
+  if (res.stale) {
+    return;
+  }
+
+  if (!res.ok) {
+    return handleFetchError(res.error, "initial_error");
+  }
+
   const { status: st, timeline, tests } = res.value;
   ui.detailsLastSeenMS = st.last_seen_ms;
   ui.tlTests = timeline.tests || [];
@@ -259,12 +337,16 @@ async function loadBuild(buildID, gen) {
     ui.testsPages = 1;
     renderTests();
   }
+
   dispatchPoll({ type: "watch", verdict: st.verdict });
   announce(`Build ${buildID} is ${st.verdict}.`);
 }
 
 async function refreshActiveBuild(manual) {
-  if (!ui.buildID) return;
+  if (!ui.buildID) {
+    return;
+  }
+
   const gen = loader.current();
   const buildID = ui.buildID;
   const prevVerdict = ui.status?.verdict ?? null;
@@ -283,11 +365,18 @@ async function refreshActiveBuild(manual) {
       showError("");
       ui.status = st;
       renderBuildSummary(st);
-      if (st.verdict !== prevVerdict) announce(`Build ${buildID} verdict changed to ${st.verdict}.`);
+      if (st.verdict !== prevVerdict) {
+        announce(`Build ${buildID} verdict changed to ${st.verdict}.`);
+      }
     },
   });
-  if (res.stale) return;
-  if (!res.ok) return handleFetchError(res.error, manual ? null : "response_error");
+  if (res.stale) {
+    return;
+  }
+
+  if (!res.ok) {
+    return handleFetchError(res.error, manual ? null : "response_error");
+  }
 
   const { status: st, detailsLoaded, detailsLastSeenMS, timeline, tests } = res.value;
   let detailsApplied = !detailsLoaded;
@@ -301,6 +390,7 @@ async function refreshActiveBuild(manual) {
       renderTimeline();
       tlApplied = true;
     }
+
     if (seq === ui.filterSeq && ui.testsPages === testsPagesBefore) {
       ui.tests = tests.tests;
       ui.nextCursor = tests.nextCursor;
@@ -308,24 +398,33 @@ async function refreshActiveBuild(manual) {
       renderTests();
       testsApplied = true;
     }
+
     if (tlApplied && testsApplied) {
       ui.detailsLastSeenMS = detailsLastSeenMS;
       detailsApplied = true;
     }
   }
+
   if (!detailsApplied && st.verdict !== "running") {
     dispatchPoll({ type: "response_ok", verdict: "running", manual });
     return;
   }
+
   dispatchPoll({ type: "response_ok", verdict: st.verdict, manual });
 }
 
 // pollEvent names the poll event to send after a retryable error, or is null
 // when the failed request was not part of polling.
 function handleFetchError(err, pollEvent) {
-  if (err.httpStatus === 401) return signOut("Read token rejected (401). Please sign in again.");
+  if (err.httpStatus === 401) {
+    return signOut("Read token rejected (401). Please sign in again.");
+  }
+
   showError(`Request failed: ${err.message}`);
-  if (pollEvent) dispatchPoll({ type: pollEvent, httpStatus: err.httpStatus || 0, retryAfterMS: err.retryAfterMS || 0 });
+  if (pollEvent) {
+    dispatchPoll({ type: pollEvent, httpStatus: err.httpStatus || 0, retryAfterMS: err.retryAfterMS || 0 });
+  }
+
   announce(`Error: ${err.message}`);
 }
 
@@ -343,12 +442,18 @@ function renderBuildSummary(st) {
     box.append(el("dt", "", label), el("dd", "mono", val));
     summary.append(box);
   }
+
   const cfList = $("conflicts-list");
   cfList.replaceChildren();
   const conflicts = st.conflicts || [];
   $("conflicts-panel").hidden = conflicts.length === 0;
-  for (const cf of conflicts) cfList.append(el("li", "break-word", `${cf.runner_id}: ${cf.reason}`));
-  if (st.conflicts_truncated) cfList.append(el("li", "muted", "Additional conflicts truncated at 8."));
+  for (const cf of conflicts) {
+    cfList.append(el("li", "break-word", `${cf.runner_id}: ${cf.reason}`));
+  }
+
+  if (st.conflicts_truncated) {
+    cfList.append(el("li", "muted", "Additional conflicts truncated at 8."));
+  }
 
   const slowBody = $("slowest-tbody");
   slowBody.replaceChildren();
@@ -362,15 +467,30 @@ function renderBuildSummary(st) {
 }
 
 async function loadNextTimelinePage() {
-  if (!ui.buildID || ui.tlCursor === null) return;
+  if (!ui.buildID || ui.tlCursor === null) {
+    return;
+  }
+
   const cursor = ui.tlCursor;
-  if (ui.tlLoadingCursor === cursor) return;
+  if (ui.tlLoadingCursor === cursor) {
+    return;
+  }
+
   ui.tlLoadingCursor = cursor;
   const gen = loader.current();
   const res = await loader.fetch(`/api/v1/builds/${encodeURIComponent(ui.buildID)}/tests?cursor=${cursor}&limit=${PAGE_LIMIT}`, gen);
-  if (ui.tlLoadingCursor === cursor) ui.tlLoadingCursor = null;
-  if (res.stale || cursor !== ui.tlCursor) return;
-  if (!res.ok) return handleFetchError(res.error, null);
+  if (ui.tlLoadingCursor === cursor) {
+    ui.tlLoadingCursor = null;
+  }
+
+  if (res.stale || cursor !== ui.tlCursor) {
+    return;
+  }
+
+  if (!res.ok) {
+    return handleFetchError(res.error, null);
+  }
+
   ui.tlTests = ui.tlTests.concat(res.value.tests || []);
   ui.tlCursor = res.value.next_cursor ?? null;
   ui.tlPages++;
@@ -451,8 +571,14 @@ function renderTimeline() {
             open();
           }
         });
-        if (focusedLeaseID === leaseAttr) focusTarget = rect;
-        if (ui.leaseID === bar.leaseID) updatedDetailBar = bar;
+        if (focusedLeaseID === leaseAttr) {
+          focusTarget = rect;
+        }
+
+        if (ui.leaseID === bar.leaseID) {
+          updatedDetailBar = bar;
+        }
+
         svg.append(rect);
         if (bw >= 16) {
           const sym = svgEl("text", { x: (bx + 4).toFixed(1), y: y + 15, class: "bar-text" });
@@ -463,8 +589,13 @@ function renderTimeline() {
     });
     wrap.append(svg);
 
-    if (focusTarget) focusTarget.focus({ preventScroll: true });
-    if (updatedDetailBar && !$("lease-detail").hidden) renderLeaseDetail(updatedDetailBar);
+    if (focusTarget) {
+      focusTarget.focus({ preventScroll: true });
+    }
+
+    if (updatedDetailBar && !$("lease-detail").hidden) {
+      renderLeaseDetail(updatedDetailBar);
+    }
   }
 
   if (ui.tlCursor !== null) {
@@ -491,24 +622,53 @@ function renderLeaseDetail(bar) {
     const durPart = t.durationText ? `, ${t.durationText}` : "";
     ul.append(el("li", "mono", `${m.symbol} ${t.test} (gen ${t.generation}, ${t.status}${durPart})`));
   }
-  if (bar.tests.length > 20) ul.append(el("li", "muted", `…and ${bar.tests.length - 20} more in this lease.`));
+
+  if (bar.tests.length > 20) {
+    ul.append(el("li", "muted", `…and ${bar.tests.length - 20} more in this lease.`));
+  }
+
   detail.append(ul);
 }
 
 async function loadTestsPage(reset) {
-  if (!ui.buildID) return;
+  if (!ui.buildID) {
+    return;
+  }
+
   const cursor = reset ? 0 : ui.nextCursor;
-  if (cursor === null) return;
-  if (!reset && ui.testsLoadingCursor === cursor) return;
-  if (reset) ui.testsLoadingCursor = null;
-  else ui.testsLoadingCursor = cursor;
+  if (cursor === null) {
+    return;
+  }
+
+  if (!reset && ui.testsLoadingCursor === cursor) {
+    return;
+  }
+
+  if (reset) {
+    ui.testsLoadingCursor = null;
+  } else {
+    ui.testsLoadingCursor = cursor;
+  }
+
   const gen = loader.current();
   const seq = reset ? ++ui.filterSeq : ui.filterSeq;
   const res = await loader.fetch(`/api/v1/builds/${encodeURIComponent(ui.buildID)}/tests?${testsQuery(cursor)}`, gen);
-  if (!reset && seq === ui.filterSeq && ui.testsLoadingCursor === cursor) ui.testsLoadingCursor = null;
-  if (res.stale || seq !== ui.filterSeq) return;
-  if (!reset && cursor !== ui.nextCursor) return;
-  if (!res.ok) return handleFetchError(res.error, null);
+  if (!reset && seq === ui.filterSeq && ui.testsLoadingCursor === cursor) {
+    ui.testsLoadingCursor = null;
+  }
+
+  if (res.stale || seq !== ui.filterSeq) {
+    return;
+  }
+
+  if (!reset && cursor !== ui.nextCursor) {
+    return;
+  }
+
+  if (!res.ok) {
+    return handleFetchError(res.error, null);
+  }
+
   ui.tests = reset ? res.value.tests || [] : ui.tests.concat(res.value.tests || []);
   ui.nextCursor = res.value.next_cursor ?? null;
   ui.testsPages = reset ? 1 : ui.testsPages + 1;
@@ -536,11 +696,16 @@ function renderTests() {
       const dur = formatAttemptDuration(a);
       ul.append(el("li", "mono", `${m.symbol} attempt ${a.attempt_id} (${a.status}) · lease #${a.lease_id} · runner ${a.runner_id}${dur ? ` · ${dur}` : ""}`));
     }
+
     for (const h of t.history || []) {
       const m = statusMeta(h.outcome);
       ul.append(el("li", "mono muted", `[${h.disposition}] gen ${h.generation} · ${m.symbol} ${h.outcome} · lease #${h.lease_id} · runner ${h.runner_id}`));
     }
-    if (t.history_truncated) ul.append(el("li", "muted", "Additional stale/conflict history truncated at 8."));
+
+    if (t.history_truncated) {
+      ul.append(el("li", "muted", "Additional stale/conflict history truncated at 8."));
+    }
+
     card.append(ul);
     list.append(card);
   }
@@ -549,7 +714,9 @@ function renderTests() {
 $("auth-form").addEventListener("submit", (e) => {
   e.preventDefault();
   const tok = $("token-input").value.trim();
-  if (!tok) return;
+  if (!tok) {
+    return;
+  }
   try {
     sessionStorage.setItem(TOKEN_KEY, tok);
   } catch {
@@ -558,20 +725,29 @@ $("auth-form").addEventListener("submit", (e) => {
     announce(msg);
     return;
   }
+
   $("token-input").value = "";
   void renderRoute();
 });
 $("signout-btn").addEventListener("click", () => signOut("Signed out."));
 $("refresh-btn").addEventListener("click", () => (ui.buildID ? void refreshActiveBuild(true) : void loadBuilds(loader.current())));
 for (const id of ["brand-link", "back-link"]) {
-  $(id).addEventListener("click", (e) => { e.preventDefault(); navigate("/"); });
+  $(id).addEventListener("click", (e) => {
+    e.preventDefault();
+    navigate("/");
+  });
 }
 $("load-more-btn").addEventListener("click", () => void loadTestsPage(false));
 for (const btn of document.querySelectorAll(".filter-bar button")) {
   btn.addEventListener("click", () => {
     ui.filter = btn.getAttribute("data-filter") || "problems";
-    for (const b of document.querySelectorAll(".filter-bar button")) b.setAttribute("aria-pressed", String(b === btn));
-    if (ui.buildID) void loadTestsPage(true);
+    for (const b of document.querySelectorAll(".filter-bar button")) {
+      b.setAttribute("aria-pressed", String(b === btn));
+    }
+
+    if (ui.buildID) {
+      void loadTestsPage(true);
+    }
   });
 }
 document.addEventListener("visibilitychange", () => dispatchPoll({ type: "visibility", visible: document.visibilityState === "visible" }));

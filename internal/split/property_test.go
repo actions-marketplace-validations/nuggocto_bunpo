@@ -58,13 +58,6 @@ func TestSplitProperties(t *testing.T) {
 		raw, durations, machines := randomCase(r)
 		p := splitSeed(t, seed, raw, durations, machines)
 
-		// The generator emits canonical names, so the expected set comes from
-		// raw and not from the plan.
-		want := make(map[string]bool, len(raw))
-		for _, id := range raw {
-			want[id] = true
-		}
-
 		duration := make(map[string]int64, len(p.Tests))
 		for i, id := range p.Tests {
 			duration[id] = p.Durations[i]
@@ -76,51 +69,70 @@ func TestSplitProperties(t *testing.T) {
 
 		checkV1Assignments(t, seed, p, duration)
 
-		assigned := make(map[string]int)
-		for m, shard := range p.Shards {
-			if !slices.IsSorted(shard) {
-				t.Fatalf("seed %d: shard %d is not sorted: %q", seed, m, shard)
-			}
+		distinct := checkShardAssignments(t, seed, raw, p, duration)
 
-			var load int64
-			for _, id := range shard {
-				assigned[id]++
-				load += duration[id]
-			}
-
-			if load != p.Loads[m] {
-				t.Fatalf("seed %d: shard %d sums to %d but Loads says %d", seed, m, load, p.Loads[m])
-			}
-		}
-
-		for id := range want {
-			if assigned[id] != 1 {
-				t.Fatalf("seed %d: %q assigned %d times; want exactly once", seed, id, assigned[id])
-			}
-		}
-
-		if len(assigned) != len(want) {
-			t.Fatalf("seed %d: shards hold %d distinct tests; the input has %d", seed, len(assigned), len(want))
-		}
-
-		if wantEmpty := max(0, machines-len(want)); p.EmptyShards() != wantEmpty {
+		if wantEmpty := max(0, machines-distinct); p.EmptyShards() != wantEmpty {
 			t.Fatalf("seed %d: %d empty shards for %d tests on %d machines; want %d",
-				seed, p.EmptyShards(), len(want), machines, wantEmpty)
+				seed, p.EmptyShards(), distinct, machines, wantEmpty)
 		}
 
 		shuffled := slices.Clone(raw)
-		r.Shuffle(len(shuffled), func(i, j int) { shuffled[i], shuffled[j] = shuffled[j], shuffled[i] })
+		r.Shuffle(len(shuffled), func(i, j int) {
+			shuffled[i], shuffled[j] = shuffled[j], shuffled[i]
+		})
 
-		if again := splitSeed(t, seed, shuffled, durations, machines); !reflect.DeepEqual(p, again) {
+		again := splitSeed(t, seed, shuffled, durations, machines)
+		if !reflect.DeepEqual(p, again) {
 			t.Fatalf("seed %d: shuffling the input changed the plan", seed)
 		}
 	}
+}
+
+func checkShardAssignments(t *testing.T, seed uint64, raw []string, p split.Plan, duration map[string]int64) int {
+	t.Helper()
+
+	// The generator emits canonical names, so the expected set comes from
+	// raw and not from the plan.
+	want := make(map[string]bool, len(raw))
+	for _, id := range raw {
+		want[id] = true
+	}
+
+	assigned := make(map[string]int)
+	for m, shard := range p.Shards {
+		if !slices.IsSorted(shard) {
+			t.Fatalf("seed %d: shard %d is not sorted: %q", seed, m, shard)
+		}
+
+		var load int64
+		for _, id := range shard {
+			assigned[id]++
+			load += duration[id]
+		}
+
+		if load != p.Loads[m] {
+			t.Fatalf("seed %d: shard %d sums to %d but Loads says %d", seed, m, load, p.Loads[m])
+		}
+	}
+
+	for id := range want {
+		if assigned[id] != 1 {
+			t.Fatalf("seed %d: %q assigned %d times; want exactly once", seed, id, assigned[id])
+		}
+	}
+
+	if len(assigned) != len(want) {
+		t.Fatalf("seed %d: shards hold %d distinct tests; the input has %d", seed, len(assigned), len(want))
+	}
+
+	return len(want)
 }
 
 // The v1 digest covers the inputs. Machines running different versions must
 // still agree on every assignment, including ties and zero-duration tests.
 func checkV1Assignments(t *testing.T, seed uint64, p split.Plan, duration map[string]int64) {
 	t.Helper()
+
 	order := slices.Clone(p.Tests)
 	slices.SortStableFunc(order, func(a, b string) int {
 		return cmp.Compare(duration[b], duration[a])
@@ -135,9 +147,11 @@ func checkV1Assignments(t *testing.T, seed uint64, p split.Plan, duration map[st
 				best = i
 			}
 		}
+
 		if !slices.Contains(p.Shards[best], id) {
 			t.Fatalf("seed %d: v1 assigns %q to machine %d, got shards %q", seed, id, best, p.Shards)
 		}
+
 		loads[best] += duration[id]
 		counts[best]++
 	}
@@ -223,6 +237,7 @@ func TestSplitWeightedProperties(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+
 			speeds[m] = s
 		}
 
@@ -236,40 +251,12 @@ func TestSplitWeightedProperties(t *testing.T) {
 			t.Fatalf("seed %d: %v", seed, err)
 		}
 
-		want := make(map[string]bool, len(raw))
-		for _, id := range raw {
-			want[id] = true
-		}
-
 		duration := make(map[string]int64, len(p.Tests))
 		for i, id := range p.Tests {
 			duration[id] = p.Durations[i]
 		}
 
-		assigned := make(map[string]int)
-		for m, shard := range p.Shards {
-			if !slices.IsSorted(shard) {
-				t.Fatalf("seed %d: shard %d is not sorted", seed, m)
-			}
-
-			var load int64
-			for _, id := range shard {
-				assigned[id]++
-				load += duration[id]
-			}
-			if load != p.Loads[m] {
-				t.Fatalf("seed %d: shard %d sums to %d but Loads says %d", seed, m, load, p.Loads[m])
-			}
-		}
-
-		if len(assigned) != len(want) {
-			t.Fatalf("seed %d: shards hold %d tests; want %d", seed, len(assigned), len(want))
-		}
-		for id := range want {
-			if assigned[id] != 1 {
-				t.Fatalf("seed %d: %q assigned %d times; want 1", seed, id, assigned[id])
-			}
-		}
+		checkShardAssignments(t, seed, raw, p, duration)
 
 		// Scaling every speed by a positive factor k preserves shard assignment and loads.
 		k := int64(2 + r.IntN(7))
@@ -279,27 +266,39 @@ func TestSplitWeightedProperties(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+
 			scaled[m] = sc
 		}
+
 		pScaled, err := split.SplitWeighted(inv, durations, machines, scaled)
 		if err != nil {
 			t.Fatalf("seed %d: scaled split failed: %v", seed, err)
 		}
-		if !slices.EqualFunc(p.Shards, pScaled.Shards, slices.Equal) || !slices.Equal(p.Loads, pScaled.Loads) {
-			t.Fatalf("seed %d: scaling speeds by %d changed shards or loads", seed, k)
+
+		if !slices.EqualFunc(p.Shards, pScaled.Shards, slices.Equal) {
+			t.Fatalf("seed %d: scaling speeds by %d changed shards", seed, k)
+		}
+
+		if !slices.Equal(p.Loads, pScaled.Loads) {
+			t.Fatalf("seed %d: scaling speeds by %d changed loads", seed, k)
 		}
 
 		// Shuffling input order must not change the plan.
 		shuffled := slices.Clone(raw)
-		r.Shuffle(len(shuffled), func(i, j int) { shuffled[i], shuffled[j] = shuffled[j], shuffled[i] })
+		r.Shuffle(len(shuffled), func(i, j int) {
+			shuffled[i], shuffled[j] = shuffled[j], shuffled[i]
+		})
+
 		invShuf, err := split.NewInventory(shuffled, split.POSIX)
 		if err != nil {
 			t.Fatalf("seed %d: %v", seed, err)
 		}
+
 		pShuf, err := split.SplitWeighted(invShuf, durations, machines, speeds)
 		if err != nil {
 			t.Fatalf("seed %d: %v", seed, err)
 		}
+
 		if !reflect.DeepEqual(p, pShuf) {
 			t.Fatalf("seed %d: shuffling the input changed the weighted plan", seed)
 		}
@@ -329,6 +328,7 @@ func TestSplitWeightedAgainstOptimalOracle(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+
 			speeds[m] = s
 			rawSpeeds[m] = v
 		}
@@ -344,6 +344,7 @@ func TestSplitWeightedAgainstOptimalOracle(t *testing.T) {
 		if err != nil {
 			t.Fatalf("seed %d: %v", seed, err)
 		}
+
 		p, err := split.SplitWeighted(inv, durations, machines, speeds)
 		if err != nil {
 			t.Fatalf("seed %d: %v", seed, err)
@@ -371,6 +372,7 @@ func weightedMakespan(loads, speeds []int64) (num, den int64) {
 			num, den = loads[m], speeds[m]
 		}
 	}
+
 	return num, den
 }
 

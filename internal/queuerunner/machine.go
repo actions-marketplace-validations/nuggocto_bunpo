@@ -393,7 +393,13 @@ func (m *Machine) Step(nowMS int64, ev Event) []Action {
 
 		case phaseStoppingLost:
 			actions := []Action{
-				{Kind: ActLogWarn, Message: fmt.Sprintf("lease %d lost while running; discarding batch and requesting new work", m.curLease.LeaseID)},
+				{
+					Kind: ActLogWarn,
+					Message: fmt.Sprintf(
+						"lease %d lost while running; discarding batch and requesting new work",
+						m.curLease.LeaseID,
+					),
+				},
 			}
 			m.curLease = queueapi.LeaseResponse{}
 			actions = append(actions, m.startFreshLease()...)
@@ -514,7 +520,13 @@ func (m *Machine) handleHeartbeatResponse(nowMS int64, resp Response) []Action {
 
 			nextAt := min(nowMS+delay, m.hbFailStartMS+m.retryCfg.BudgetMS)
 			return []Action{
-				{Kind: ActLogWarn, Message: fmt.Sprintf("heartbeat for lease %d failed (%v); retrying", m.curLease.LeaseID, resp.Err)},
+				{
+					Kind: ActLogWarn,
+					Message: fmt.Sprintf(
+						"heartbeat for lease %d failed (%v); retrying",
+						m.curLease.LeaseID, resp.Err,
+					),
+				},
 				m.setHeartbeatTimer(nextAt),
 			}
 		}
@@ -522,7 +534,13 @@ func (m *Machine) handleHeartbeatResponse(nowMS int64, resp Response) []Action {
 		// Permanent 4xx (400/401/403/404) or protocol error can never succeed:
 		// treat as lost lease so the child stops and the next lease call reports it.
 		actions := []Action{
-			{Kind: ActLogWarn, Message: fmt.Sprintf("heartbeat for lease %d permanently rejected (%v); stopping batch", m.curLease.LeaseID, resp.Err)},
+			{
+				Kind: ActLogWarn,
+				Message: fmt.Sprintf(
+					"heartbeat for lease %d permanently rejected (%v); stopping batch",
+					m.curLease.LeaseID, resp.Err,
+				),
+			},
 		}
 		actions = append(actions, m.onLeaseLost()...)
 		return actions
@@ -545,8 +563,11 @@ func (m *Machine) onHeartbeatBudgetExhausted(err error) []Action {
 	hbErr := fmt.Errorf("heartbeat retry budget exhausted: %w", err)
 	actions := []Action{
 		{
-			Kind:    ActLogWarn,
-			Message: fmt.Sprintf("heartbeat for lease %d failed past %dms retry budget (%v); stopping batch", m.curLease.LeaseID, m.retryCfg.BudgetMS, err),
+			Kind: ActLogWarn,
+			Message: fmt.Sprintf(
+				"heartbeat for lease %d failed past %dms retry budget (%v); stopping batch",
+				m.curLease.LeaseID, m.retryCfg.BudgetMS, err,
+			),
 		},
 	}
 	actions = append(actions, m.cancelForeground()...)

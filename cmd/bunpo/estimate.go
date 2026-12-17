@@ -31,6 +31,7 @@ func cmdEstimate(args []string, stdin io.Reader, stdout io.Writer, con *console,
 	if !visited["max-machines"] {
 		*machines = 8
 	}
+
 	switch {
 	case fs.NArg() != 0:
 		return fs.fail("unexpected argument %q; the test list comes on stdin", fs.Arg(0))
@@ -52,21 +53,26 @@ func cmdEstimate(args []string, stdin io.Reader, stdout io.Writer, con *console,
 	if err != nil {
 		return err
 	}
+
 	file, err := estimateTimings(*dir)
 	if err != nil {
 		return err
 	}
+
 	var targetMS *int64
 	if visited["target"] {
 		targetMS = new(target.Milliseconds())
 	}
+
 	f, err := split.Estimate(inv, file, *machines, setup.Milliseconds(), targetMS)
 	if err != nil {
 		return err
 	}
+
 	if *format == "json" {
 		return json.NewEncoder(stdout).Encode(f)
 	}
+
 	_, err = io.WriteString(stdout, renderEstimate(f, file, *format == "markdown"))
 	return err
 }
@@ -90,6 +96,7 @@ func renderEstimate(f split.Forecast, file timing.File, markdown bool) string {
 	if markdown {
 		b.WriteString("## Bunpō estimate\n\n")
 	}
+
 	fmt.Fprintf(&b, "Timings for %d of %d tests. ", f.Timed, f.Tests)
 	switch f.Status {
 	case "no_history":
@@ -101,6 +108,7 @@ func renderEstimate(f split.Forecast, file timing.File, markdown bool) string {
 	case "partial":
 		fmt.Fprintf(&b, "Warning: using the median of %s for %d unknown %s. ", estimateTime(f.FillMS), f.Unknown, plural(f.Unknown, "test", "tests"))
 	}
+
 	fmt.Fprintf(&b, "Estimates assume equal-speed machines start together and run tests serially after %s setup each.", estimateTime(f.SetupMS))
 	if f.MaxMachines > f.Tests {
 		b.WriteString(" The comparison stops at one machine per test.")
@@ -111,20 +119,24 @@ func renderEstimate(f split.Forecast, file timing.File, markdown bool) string {
 	if markdown {
 		name = mdCode(name)
 	}
+
 	fastest := f.Estimates[*f.FastestMachines-1]
 	minimum := f.Longest.DurationMS + f.SetupMS
 	belowMinimum := f.TargetMS != nil && *f.TargetMS < minimum
+
 	source := "inventory median"
 	ms, recorded := file.Duration(f.Longest.Test)
 	if recorded {
 		source = "recorded median"
 	}
+
 	fmt.Fprintf(&b, "Longest estimated test: %s (%s %s). ", name, source, estimateTime(f.Longest.DurationMS))
 	if belowMinimum {
 		fmt.Fprintf(&b, "The %s target is below the estimated minimum of %s including setup.", estimateTime(*f.TargetMS), estimateTime(minimum))
 	} else {
 		fmt.Fprintf(&b, "Estimated minimum including setup: %s.", estimateTime(minimum))
 	}
+
 	_, _, isCase := split.SplitCaseID(f.Longest.Test)
 	setupConsumesTarget := f.TargetMS != nil && f.SetupMS >= *f.TargetMS
 	if setupConsumesTarget {
@@ -142,13 +154,16 @@ func renderEstimate(f split.Forecast, file timing.File, markdown bool) string {
 	} else {
 		fmt.Fprint(w, "Machines\tSlowest shard\tElapsed\tTotal runner time\tSaved vs 1\n")
 	}
+
 	for _, row := range f.Estimates {
 		fmt.Fprintf(w, rowFormat, row.Machines, estimateTime(row.TestMS), estimateTime(row.FinishMS),
 			estimateTime(row.RunnerMS), estimateTime(f.Estimates[0].FinishMS-row.FinishMS))
 	}
 	_ = w.Flush() // strings.Builder never fails.
 	b.WriteString("\n")
+
 	fmt.Fprintf(&b, "Fastest: %d %s in %s.", fastest.Machines, plural(fastest.Machines, "machine", "machines"), estimateTime(fastest.FinishMS))
+
 	switch {
 	case belowMinimum:
 		b.WriteByte('\n')
@@ -175,5 +190,6 @@ func estimateTime(ms int64) string {
 	if ms > math.MaxInt64/int64(time.Millisecond) {
 		return fmt.Sprintf("%dms", ms)
 	}
+
 	return (time.Duration(ms) * time.Millisecond).String()
 }

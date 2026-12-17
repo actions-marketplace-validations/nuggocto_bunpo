@@ -39,38 +39,53 @@ function deferred<T>() {
 }
 
 describe("dashboard pure core", () => {
-  it("parses routes safely including build IDs with dots and rejects traversal", () => {
-    expect(parseRoute("/")).toEqual({ view: "builds" });
-    expect(parseRoute("/index.html")).toEqual({ view: "builds" });
-    expect(parseRoute("/builds/release-1.2.3")).toEqual({ view: "build", buildID: "release-1.2.3" });
-    expect(parseRoute("/builds/app.js")).toEqual({ view: "build", buildID: "app.js" });
-    expect(buildPath("release-1.2.3")).toBe("/builds/release-1.2.3");
-
-    expect(parseRoute("/builds/a..b")).toEqual({ view: "not_found" });
-    expect(parseRoute("/builds/a/b")).toEqual({ view: "not_found" });
-    expect(parseRoute("/builds/")).toEqual({ view: "not_found" });
-    expect(parseRoute("/dashboard/app.js")).toEqual({ view: "not_found" });
-    expect(parseRoute("/unknown")).toEqual({ view: "not_found" });
+  it.each([
+    ["/", { view: "builds" }],
+    ["/index.html", { view: "builds" }],
+    ["/builds/release-1.2.3", { view: "build", buildID: "release-1.2.3" }],
+    ["/builds/app.js", { view: "build", buildID: "app.js" }],
+    ["/builds/a..b", { view: "not_found" }],
+    ["/builds/a/b", { view: "not_found" }],
+    ["/builds/", { view: "not_found" }],
+    ["/dashboard/app.js", { view: "not_found" }],
+    ["/unknown", { view: "not_found" }],
+  ] as const)("parses route %s", (path, expected) => {
+    expect(parseRoute(path)).toEqual(expected);
   });
 
-  it("formats durations, attempt wall time, time left, and sorts builds newest first", () => {
-    expect(formatDuration(0)).toBe("0 ms");
-    expect(formatDuration(450)).toBe("450 ms");
-    expect(formatDuration(1_500)).toBe("1.5 s");
-    expect(formatDuration(135_000)).toBe("2m 15s");
-    expect(formatDuration(3_840_000)).toBe("1h 04m");
-    expect(formatDuration(-1)).toBe("—");
+  it("preserves dots in build links", () => {
+    expect(buildPath("release-1.2.3")).toBe("/builds/release-1.2.3");
+  });
 
-    // Timed passed keeps JUnit duration; untimed failed/error uses wall time or omits.
-    expect(formatAttemptDuration({ timed: true, duration_ms: 420, leased_at_ms: 1_000, finished_at_ms: 2_000 })).toBe("420 ms");
-    expect(formatAttemptDuration({ timed: false, duration_ms: 0, leased_at_ms: 1_000, finished_at_ms: 2_500 })).toBe("1.5 s");
-    expect(formatAttemptDuration({ timed: false, duration_ms: 0, leased_at_ms: 1_000, finished_at_ms: 1_000 })).toBe("");
-    expect(formatAttemptDuration({ timed: false, duration_ms: 0, leased_at_ms: 1_000, finished_at_ms: 0 })).toBe("");
+  it.each([
+    [0, "0 ms"],
+    [450, "450 ms"],
+    [1_500, "1.5 s"],
+    [135_000, "2m 15s"],
+    [3_840_000, "1h 04m"],
+    [-1, "—"],
+  ] as const)("formats %i milliseconds as %s", (ms, expected) => {
+    expect(formatDuration(ms)).toBe(expected);
+  });
 
-    expect(formatTimeLeft(10_000, 4_000, "running")).toBe("6.0 s left");
-    expect(formatTimeLeft(10_000, 12_000, "running")).toBe("Deadline reached");
-    expect(formatTimeLeft(10_000, 4_000, "passed")).toBe("Finished");
+  it.each([
+    { timed: true, duration_ms: 420, finished_at_ms: 2_000, expected: "420 ms" },
+    { timed: false, duration_ms: 0, finished_at_ms: 2_500, expected: "1.5 s" },
+    { timed: false, duration_ms: 0, finished_at_ms: 1_000, expected: "" },
+    { timed: false, duration_ms: 0, finished_at_ms: 0, expected: "" },
+  ])("formats attempt duration for timed=$timed and finish=$finished_at_ms", ({ expected, ...attempt }) => {
+    expect(formatAttemptDuration({ ...attempt, leased_at_ms: 1_000 })).toBe(expected);
+  });
 
+  it.each([
+    [4_000, "running", "6.0 s left"],
+    [12_000, "running", "Deadline reached"],
+    [4_000, "passed", "Finished"],
+  ] as const)("formats time left at %i ms for a %s build", (now, verdict, expected) => {
+    expect(formatTimeLeft(10_000, now, verdict)).toBe(expected);
+  });
+
+  it("sorts builds newest first and breaks ties by build ID", () => {
     const sorted = sortBuilds([
       { build_id: "b", created_at_ms: 100 },
       { build_id: "a", created_at_ms: 100 },
@@ -233,7 +248,9 @@ describe("dashboard pure core", () => {
       const loader = createGuardedLoader<Page>(async (path) => {
         seen.push(path);
         const cursor = Number(new URL(path, "http://x").searchParams.get("cursor"));
-        if (cursor === 0) return { tests: [{ test_index: 0, state: "failed" }], next_cursor: 10 };
+        if (cursor === 0) {
+          return { tests: [{ test_index: 0, state: "failed" }], next_cursor: 10 };
+        }
         return { tests: [{ test_index: 10, state: "failed" }], next_cursor: null };
       });
       const gen = loader.invalidate();
@@ -306,7 +323,9 @@ describe("dashboard pure core", () => {
     const failedTest = { test_index: 3, test: "tests/fail.py", state: "failed" };
 
     const loader = createGuardedLoader<unknown>(async (path) => {
-      if (path === "/api/v1/builds/b-term") return terminalStatus;
+      if (path === "/api/v1/builds/b-term") {
+        return terminalStatus;
+      }
       if (path.includes("state=failed,unresolved")) {
         detailsAttempts++;
         if (detailsAttempts === 1) {
@@ -339,7 +358,9 @@ describe("dashboard pure core", () => {
       },
     });
     expect(r1.stale).toBe(false);
-    if (r1.stale || r1.ok) throw new Error("expected 503 failure on first refresh");
+    if (r1.stale || r1.ok) {
+      throw new Error("expected 503 failure on first refresh");
+    }
     // Leave detailsLastSeenMS unchanged because details failed to load.
 
     const err = r1.error as { httpStatus?: number };
@@ -366,7 +387,9 @@ describe("dashboard pure core", () => {
       testsQuery: (c) => `cursor=${c}&limit=200&state=failed,unresolved`,
     });
     expect(r2.stale).toBe(false);
-    if (r2.stale || !r2.ok) throw new Error("expected second refresh to succeed");
+    if (r2.stale || !r2.ok) {
+      throw new Error("expected second refresh to succeed");
+    }
     expect(r2.value.detailsLoaded).toBe(true);
     expect(r2.value.detailsLastSeenMS).toBe(2_000);
     expect(r2.value.tests?.tests).toEqual([failedTest]);
@@ -506,7 +529,9 @@ describe("dashboard pure core", () => {
           now += 500 + Math.floor(rng() * 5_000);
           res = pollStep(s, { type: "visibility", visible: !s.visible, nowMS: now });
           s = res.state;
-          if (!s.visible) expect(s.nextAtMS).toBeNull();
+          if (!s.visible) {
+            expect(s.nextAtMS).toBeNull();
+          }
           continue;
         }
 

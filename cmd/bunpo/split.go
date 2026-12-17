@@ -168,7 +168,8 @@ func shareFromList(root *os.Root, dir string, stdin io.Reader, idx, tot resolved
 
 	sNote := speedsNote(speeds, p)
 
-	con.info("machine %d of %d%s gets %d of %d tests%s%s%s", idx.value, tot.value, sourceNote(idx, tot), len(shard), len(p.Tests), predicted, sNote, runIDNote(runID))
+	con.info("machine %d of %d%s gets %d of %d tests%s%s%s",
+		idx.value, tot.value, sourceNote(idx, tot), len(shard), len(p.Tests), predicted, sNote, runIDNote(runID))
 
 	return manifest.Manifest{
 		Index:    idx.value,
@@ -213,7 +214,8 @@ func shareFromPlan(root *os.Root, dir string, idx, tot resolvedInt, runID resolv
 	if machineSpeed != split.UnitSpeed.Text {
 		speedSuffix = fmt.Sprintf(", speed %s", machineSpeed)
 	}
-	con.info("machine %d of %d%s gets %d tests from %s%s%s", idx.value, p.Machines, sourceNote(idx, tot), len(shard), planName, speedSuffix, runIDNote(runID))
+	con.info("machine %d of %d%s gets %d tests from %s%s%s",
+		idx.value, p.Machines, sourceNote(idx, tot), len(shard), planName, speedSuffix, runIDNote(runID))
 
 	return manifest.Manifest{Index: idx.value, Machines: p.Machines, RunID: runID.value, Speed: machineSpeed, Digest: p.Digest, Tests: shard}, nil
 }
@@ -297,7 +299,8 @@ func cmdPlan(args []string, stdin io.Reader, _ io.Writer, con *console, getenv f
 
 	sNote := speedsNote(speeds, p)
 
-	con.info("planned %d tests across %d machines%s%s in %s%s", len(p.Tests), tot.value, sourceNote(resolvedInt{}, tot), sNote, planName, runIDNote(runID))
+	con.info("planned %d tests across %d machines%s%s in %s%s",
+		len(p.Tests), tot.value, sourceNote(resolvedInt{}, tot), sNote, planName, runIDNote(runID))
 	return nil
 }
 

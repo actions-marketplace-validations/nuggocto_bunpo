@@ -399,10 +399,13 @@ func DecideInit(s *State, nowMS int64, cmd InitCommand) ([]Event, InitResponse, 
 
 func describeInitDiff(s *State, cmd InitCommand) string {
 	if s.Config.MinBatchDurationMS != cmd.Config.MinBatchDurationMS {
-		return fmt.Sprintf("min_batch_duration_ms differs: got %d, want %d", cmd.Config.MinBatchDurationMS, s.Config.MinBatchDurationMS)
+		return fmt.Sprintf("min_batch_duration_ms differs: got %d, want %d",
+			cmd.Config.MinBatchDurationMS, s.Config.MinBatchDurationMS)
 	}
+
 	if s.Config != cmd.Config {
-		return fmt.Sprintf("config differs from initialized build (got machines=%d ttl=%d timeout=%d attempts=%d batch=%d, want machines=%d ttl=%d timeout=%d attempts=%d batch=%d)",
+		return fmt.Sprintf("config differs from initialized build (got machines=%d ttl=%d timeout=%d attempts=%d batch=%d, "+
+			"want machines=%d ttl=%d timeout=%d attempts=%d batch=%d)",
 			cmd.Config.Machines, cmd.Config.LeaseTTLMS, cmd.Config.BuildTimeoutMS, cmd.Config.MaxAttempts, cmd.Config.MaxBatch,
 			s.Config.Machines, s.Config.LeaseTTLMS, s.Config.BuildTimeoutMS, s.Config.MaxAttempts, s.Config.MaxBatch)
 	}
@@ -563,6 +566,7 @@ func leaseResponseFromLease(s *State, lease *Lease, deadlineMS int64) LeaseRespo
 
 func selectBatch(s *State, ov *expiryOverlay, target batchTarget) []int {
 	maxBatch := s.Config.MaxBatch
+
 	// With a cap of one, pending time cannot affect the first choice.
 	// Expiry only adds retries, which follow all first attempts.
 	if maxBatch == 1 && s.FirstUnleased < len(s.DealOrder) {
@@ -610,6 +614,7 @@ func selectBatch(s *State, ov *expiryOverlay, target batchTarget) []int {
 
 	guidedMS := (remainingMS + denom - 1) / denom
 	targetMS := target(s.Config, guidedMS, firstMS)
+
 	var batch []int
 	var batchMS int64
 	for _, idx := range firstPending {
@@ -734,7 +739,8 @@ func DecideReport(s *State, nowMS int64, cmd ReportCommand) ([]Event, ReportResp
 	}
 
 	if len(cmd.Results) != len(lease.Attempts) {
-		return nil, ReportResponse{}, errInvalid("report has %d results, lease %d has %d attempts", len(cmd.Results), cmd.LeaseID, len(lease.Attempts))
+		return nil, ReportResponse{}, errInvalid("report has %d results, lease %d has %d attempts",
+			len(cmd.Results), cmd.LeaseID, len(lease.Attempts))
 	}
 
 	// Step 1: validate every result and align to lease attempt order (all-or-nothing).
@@ -769,7 +775,8 @@ func DecideReport(s *State, nowMS int64, cmd ReportCommand) ([]Event, ReportResp
 	for i, want := range lease.Attempts {
 		got, ok := byIndex[want.TestIndex]
 		if !ok || got.Generation != want.Generation {
-			return nil, ReportResponse{}, errInvalid("report must contain attempt %s of lease %d", FormatAttemptID(want.TestIndex, want.Generation), cmd.LeaseID)
+			return nil, ReportResponse{}, errInvalid("report must contain attempt %s of lease %d",
+				FormatAttemptID(want.TestIndex, want.Generation), cmd.LeaseID)
 		}
 
 		ordered[i] = got

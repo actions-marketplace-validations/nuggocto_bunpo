@@ -21,6 +21,7 @@ const (
 
 func newWrappedHandler(t *testing.T) http.Handler {
 	t.Helper()
+
 	api, err := queueapi.NewHandler(queueapi.HandlerConfig{
 		WriteToken: testWriteTok,
 		ReadToken:  testReadTok,
@@ -86,14 +87,21 @@ func TestDashboardServesFilesAndHeaders(t *testing.T) {
 			}
 		})
 	}
+}
 
-	// HEAD returns headers and empty body; POST returns 405.
+func TestDashboardHeadReturnsNoBody(t *testing.T) {
+	h := newWrappedHandler(t)
+
 	headRec := httptest.NewRecorder()
 	h.ServeHTTP(headRec, httptest.NewRequest(http.MethodHead, "/", nil))
 
 	if headRec.Code != http.StatusOK || headRec.Body.Len() != 0 {
 		t.Fatalf("HEAD / = %d len=%d; want 200 len=0", headRec.Code, headRec.Body.Len())
 	}
+}
+
+func TestDashboardRejectsPost(t *testing.T) {
+	h := newWrappedHandler(t)
 
 	postRec := httptest.NewRecorder()
 	h.ServeHTTP(postRec, httptest.NewRequest(http.MethodPost, "/", nil))
@@ -148,7 +156,7 @@ func TestDashboardRejectsTraversalDirectoryListingAndUnknownPaths(t *testing.T) 
 	}
 }
 
-func TestDashboardPreservesAPIAndHealthzAndHeadersParity(t *testing.T) {
+func TestDashboardPreservesHealthz(t *testing.T) {
 	h := newWrappedHandler(t)
 
 	rec := httptest.NewRecorder()
@@ -157,6 +165,10 @@ func TestDashboardPreservesAPIAndHealthzAndHeadersParity(t *testing.T) {
 	if rec.Code != http.StatusOK || strings.TrimSpace(rec.Body.String()) != `{"ok":true}` {
 		t.Fatalf("GET /healthz = %d %q", rec.Code, rec.Body.String())
 	}
+}
+
+func TestDashboardPreservesBuildsAPI(t *testing.T) {
+	h := newWrappedHandler(t)
 
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/builds", nil)
 	req.Header.Set("Authorization", "Bearer "+testReadTok)
@@ -166,8 +178,9 @@ func TestDashboardPreservesAPIAndHealthzAndHeadersParity(t *testing.T) {
 	if apiRec.Code != http.StatusOK || !strings.Contains(apiRec.Body.String(), `"builds":[]`) {
 		t.Fatalf("GET /api/v1/builds = %d %q", apiRec.Code, apiRec.Body.String())
 	}
+}
 
-	// Verify all three CSP copies (Go, static/_headers, worker/src/index.ts) are identical.
+func TestDashboardHeadersMatchStaticAssetsAndWorker(t *testing.T) {
 	rawHeaders, err := os.ReadFile("static/_headers")
 	if err != nil {
 		t.Fatal(err)

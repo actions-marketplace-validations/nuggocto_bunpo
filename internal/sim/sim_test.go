@@ -18,9 +18,20 @@ type namedScenario struct {
 // Named scenarios pin key edge-case combinations, while the random subtest runs
 // fully randomized swarm profiles across defaultSimSeeds seeds.
 var namedScenarios = []namedScenario{
-	{"conflict-after-passed", 10, faultProfile{poisonIdx: -1, netMaxDelayMS: 30, conflictAfterPassed: true, cmdSkip: true}},
-	{"report-outage-past-ttl", 11, faultProfile{poisonIdx: -1, netMaxDelayMS: 20, reportOutage: true, expectCleanPass: true, cmdSkip: true}},
-
+	{
+		"conflict-after-passed", 10,
+		faultProfile{
+			poisonIdx: -1, netMaxDelayMS: 30,
+			conflictAfterPassed: true, cmdSkip: true,
+		},
+	},
+	{
+		"report-outage-past-ttl", 11,
+		faultProfile{
+			poisonIdx: -1, netMaxDelayMS: 20,
+			reportOutage: true, expectCleanPass: true, cmdSkip: true,
+		},
+	},
 	{
 		"restart-during-report", 12,
 		faultProfile{
@@ -28,7 +39,6 @@ var namedScenarios = []namedScenario{
 			reqDupPct: 15, respDropPct: 12, respDupPct: 10, cmdSkip: true,
 		},
 	},
-
 	{
 		"old-report-and-siblings", 13,
 		faultProfile{
@@ -36,10 +46,20 @@ var namedScenarios = []namedScenario{
 			cmdMixedSibling: true, cmdSigSibling: true, cmdNonZeroClean: true, cmdFail: true, cmdSkip: true,
 		},
 	},
-
-	{"pause-stale-and-lease-held", 14, faultProfile{poisonIdx: -1, netMaxDelayMS: 40, runnerPause: true, reqDupPct: 35, respDropPct: 15, cmdCrash: true}},
-	{"poison-exhaustion", 15, faultProfile{poisonIdx: 0, netMaxDelayMS: 30, cmdCrash: true}},
-
+	{
+		"pause-stale-and-lease-held", 14,
+		faultProfile{
+			poisonIdx: -1, netMaxDelayMS: 40,
+			runnerPause: true, reqDupPct: 35, respDropPct: 15, cmdCrash: true,
+		},
+	},
+	{
+		"poison-exhaustion", 15,
+		faultProfile{
+			poisonIdx: 0, netMaxDelayMS: 30,
+			cmdCrash: true,
+		},
+	},
 	{
 		"deadline-and-clock-back", 16,
 		faultProfile{
@@ -47,15 +67,62 @@ var namedScenarios = []namedScenario{
 			serverClockJump: true, clockBackward: true, cmdHang: true,
 		},
 	},
-
-	{"uncertain-disk-broken", 17, faultProfile{poisonIdx: -1, netMaxDelayMS: 30, diskUncertainPct: 25, diskUnwrittenPct: 15}},
-	{"extra-file-and-429-503", 18, faultProfile{poisonIdx: -1, netMaxDelayMS: 30, cmdExtraFile: true, http503Pct: 15, http429Pct: 15}},
-	{"mid-append-crash-and-torn-tail", 19, faultProfile{poisonIdx: -1, netMaxDelayMS: 40, crashMidAppendPct: 25, diskUnwrittenPct: 15, cmdSkip: true}},
-	{"restart-downtime-past-ttl", 20, faultProfile{poisonIdx: -1, netMaxDelayMS: 20, serverRestart: true, restartDowntime: true, expectCleanPass: true}},
-	{"bitrot-crc-check", 21, faultProfile{poisonIdx: -1, netMaxDelayMS: 20, injectBitrot: true}},
-	{"retention-eviction-removes-file", 22, faultProfile{poisonIdx: -1, netMaxDelayMS: 20, checkRetentionEvict: true}},
-	{"load-fsync-after-proc-kill", 23, faultProfile{poisonIdx: -1, netMaxDelayMS: 20, procKillThenPowerLoss: true}},
-	{"read-eio-during-load", 24, faultProfile{poisonIdx: -1, netMaxDelayMS: 20, serverRestart: true, loadReadErrPct: 50}},
+	{
+		"uncertain-disk-broken", 17,
+		faultProfile{
+			poisonIdx: -1, netMaxDelayMS: 30,
+			diskUncertainPct: 25, diskUnwrittenPct: 15,
+		},
+	},
+	{
+		"extra-file-and-429-503", 18,
+		faultProfile{
+			poisonIdx: -1, netMaxDelayMS: 30,
+			cmdExtraFile: true, http503Pct: 15, http429Pct: 15,
+		},
+	},
+	{
+		"mid-append-crash-and-torn-tail", 19,
+		faultProfile{
+			poisonIdx: -1, netMaxDelayMS: 40,
+			crashMidAppendPct: 25, diskUnwrittenPct: 15, cmdSkip: true,
+		},
+	},
+	{
+		"restart-downtime-past-ttl", 20,
+		faultProfile{
+			poisonIdx: -1, netMaxDelayMS: 20,
+			serverRestart: true, restartDowntime: true, expectCleanPass: true,
+		},
+	},
+	{
+		"bitrot-crc-check", 21,
+		faultProfile{
+			poisonIdx: -1, netMaxDelayMS: 20,
+			injectBitrot: true,
+		},
+	},
+	{
+		"retention-eviction-removes-file", 22,
+		faultProfile{
+			poisonIdx: -1, netMaxDelayMS: 20,
+			checkRetentionEvict: true,
+		},
+	},
+	{
+		"load-fsync-after-proc-kill", 23,
+		faultProfile{
+			poisonIdx: -1, netMaxDelayMS: 20,
+			procKillThenPowerLoss: true,
+		},
+	},
+	{
+		"read-eio-during-load", 24,
+		faultProfile{
+			poisonIdx: -1, netMaxDelayMS: 20,
+			serverRestart: true, loadReadErrPct: 50,
+		},
+	},
 }
 
 func runSeed(t *testing.T, scenarioName string, seed int64, override *faultProfile) (string, simStats) {
