@@ -46,6 +46,7 @@ func TestSummaryCommand(t *testing.T) {
 		if code != 0 || stderr != "" {
 			t.Fatalf("summary text: code=%d stderr=%q", code, stderr)
 		}
+
 		assertContains(t, stdout, "6 files (5 timed)")
 		assertOrder(t, stdout, "tests/slowest.py", "tests/one.py", "tests/a_tie.py", "tests/z_tie.py", "tests/fastest.py")
 		assertNotContains(t, stdout, "tests/untimed.py")
@@ -56,6 +57,7 @@ func TestSummaryCommand(t *testing.T) {
 		if code != 0 || stderr != "" {
 			t.Fatalf("summary markdown: code=%d stderr=%q", code, stderr)
 		}
+
 		assertOrder(t, stdout, "`tests/slowest.py`", "`tests/one.py`", "`tests/a_tie.py`")
 		assertNotContains(t, stdout, "tests/z_tie.py", "tests/fastest.py", "tests/untimed.py")
 		assertContains(t, lineFor(t, stdout, "tests/one.py"), "| `tests/one.py` |", "—")
@@ -77,6 +79,7 @@ func TestSummaryCommand(t *testing.T) {
 		if code != 0 || stderr != "" {
 			t.Fatalf("summary markdown adversarial: code=%d stderr=%q", code, stderr)
 		}
+
 		assertContains(t, stdout,
 			"| `tests/a\\|b.py` |",
 			"| ``tests/a`b.py`` |",
@@ -102,6 +105,7 @@ func TestSummaryCommand(t *testing.T) {
 		if strings.Contains(stdout, "\x1b") {
 			t.Fatalf("raw ANSI escape leaked into summary stdout: %q", stdout)
 		}
+
 		assertContains(t, stdout, `"\x1b[31mevil.py"`[1:])
 
 		if got := mdCode("a\nb\rc"); strings.ContainsAny(got, "\r\n") {
@@ -128,6 +132,7 @@ func TestSummaryCommand(t *testing.T) {
 				if code != 2 {
 					t.Fatalf("code=%d; want 2\n%s", code, stderr)
 				}
+
 				assertContains(t, stderr, tc.wantSub)
 			})
 		}
@@ -174,6 +179,7 @@ func TestMergeStepSummaryAndStderr(t *testing.T) {
 		if code != 0 || stdout != "" {
 			t.Fatalf("merge: code=%d stdout=%q stderr=%q", code, stdout, stderr)
 		}
+
 		assertContains(t, stderr, "slowest: tests/slow.py 45s, tests/mid.py 13s, tests/one.py 8s")
 		assertNotContains(t, stderr, "| File |", "tests/renamed.py")
 
@@ -199,6 +205,7 @@ func TestMergeStepSummaryAndStderr(t *testing.T) {
 		if code != 0 {
 			t.Fatalf("merge with unwritable summary: code=%d; want 0\n%s", code, stderr)
 		}
+
 		assertContains(t, stderr, "warning:", "GITHUB_STEP_SUMMARY")
 
 		if got := readTimingFile(t, dir); got.Run != 1 || !got.HasMergedRun("run-99") {
@@ -246,6 +253,7 @@ func TestMergeStepSummaryAndStderr(t *testing.T) {
 		if code != 0 {
 			t.Fatalf("oversized summary merge: code=%d stderr=%q", code, stderr)
 		}
+
 		assertContains(t, stderr, "65536 byte limit")
 		if _, err := os.Stat(summaryPath); !os.IsNotExist(err) {
 			t.Fatal("oversized summary file should not have been created")
@@ -253,7 +261,53 @@ func TestMergeStepSummaryAndStderr(t *testing.T) {
 	})
 }
 
+func checkQueueOutputs(t *testing.T, stderr, summary string, want, exclude []string) {
+	t.Helper()
+
+	for _, tc := range []struct{ name, output string }{
+		{"stderr", stderr},
+		{"step summary", summary},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			assertContains(t, tc.output, want...)
+			assertNotContains(t, tc.output, exclude...)
+		})
+	}
+}
+
 func TestQueueStatusStepSummaryAndFlaky(t *testing.T) {
+	t.Run("running build skips pagination and has no retry counts", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path != "/api/v1/builds/running" {
+				t.Errorf("unexpected request %s", r.URL)
+				http.NotFound(w, r)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"version":1,"build_id":"running","verdict":"running","counts":{"total":1,"pending":1}}`))
+		}))
+		t.Cleanup(srv.Close)
+
+		dir := t.TempDir()
+		path := filepath.Join(dir, "summary.md")
+		code, _, stderr := bunpoEnv(t, map[string]string{
+			"BUNPO_QUEUE_READ_TOKEN": e2eReadTok,
+			"GITHUB_STEP_SUMMARY":    path,
+		}, "", "--queue", srv.URL, "--build", "running", "--status", "--dir", dir)
+		if code != 1 {
+			t.Fatalf("running build exit %d, want 1: %s", code, stderr)
+		}
+
+		checkQueueOutputs(t, stderr, string(readBytes(t, path)),
+			[]string{"efficiency unavailable"},
+			[]string{"tests retried:", "batches:"},
+		)
+
+		if _, err := os.Stat(filepath.Join(dir, "report-0.json")); !os.IsNotExist(err) {
+			t.Fatalf("expected no report, stat returned %v", err)
+		}
+	})
+
 	t.Run("real queue server: error then passed is flaky; expired then passed is not", func(t *testing.T) {
 		// A fake clock makes lease expiry deterministic: the test advances it
 		// instead of sleeping, so slow CI machines cannot expire a lease early.
@@ -264,7 +318,8 @@ func TestQueueStatusStepSummaryAndFlaky(t *testing.T) {
 		ctx := context.Background()
 		tests := []string{"tests/clean.py", "tests/err_flake.py", "tests/expired_only.py"}
 		if _, err := wc.Init(ctx, queue.InitCommand{
-			BuildID: "b-flaky-1", RunnerID: "r0",
+			BuildID:       "b-flaky-1",
+			RunnerID:      "r0",
 			Config:        queue.Config{Machines: 2, LeaseTTLMS: 60, BuildTimeoutMS: 600000, MaxAttempts: 3, MaxBatch: 1},
 			Tests:         tests,
 			PredictionsMS: make([]*int64, len(tests)),
@@ -300,17 +355,23 @@ func TestQueueStatusStepSummaryAndFlaky(t *testing.T) {
 			}
 
 			res := queue.ReportResult{
-				AttemptID: att.AttemptID, TestIndex: att.TestIndex, Generation: att.Generation,
-				Outcome: queue.OutcomePassed, Timed: true, DurationMS: passMS[att.Test],
+				AttemptID:  att.AttemptID,
+				TestIndex:  att.TestIndex,
+				Generation: att.Generation,
 			}
 			if att.Generation == 1 && att.Test == "tests/err_flake.py" {
-				res = queue.ReportResult{
-					AttemptID: att.AttemptID, TestIndex: att.TestIndex, Generation: att.Generation,
-					Outcome: queue.OutcomeError,
-				}
+				res.Outcome = queue.OutcomeError
+			} else {
+				res.Outcome = queue.OutcomePassed
+				res.Timed = true
+				res.DurationMS = passMS[att.Test]
 			}
+
+			nowMS.Add(10)
 			if _, err := wc.Report(ctx, "b-flaky-1", queue.ReportCommand{
-				RunnerID: "r0", LeaseID: lease.LeaseID, Results: []queue.ReportResult{res},
+				RunnerID: "r0",
+				LeaseID:  lease.LeaseID,
+				Results:  []queue.ReportResult{res},
 			}); err != nil {
 				t.Fatal(err)
 			}
@@ -324,14 +385,25 @@ func TestQueueStatusStepSummaryAndFlaky(t *testing.T) {
 		if code != 0 {
 			t.Fatalf("--status: code=%d stderr=%s", code, stderr)
 		}
+
 		assertContains(t, stderr, "flaky (passed on retry): tests/err_flake.py")
 		assertNotContains(t, stderr, "expired_only.py")
 
 		got := string(readBytes(t, summaryPath))
+		checkQueueOutputs(t, stderr, got,
+			[]string{
+				"batches: 5 total (3 first-attempt, 2 retry), 4 reported, 1 expired",
+				"tests retried: 2, extra attempts: 2, recovered: 2",
+				"tests per batch: median 1, max 1",
+				"reported lease duration: median 10ms, longest 10ms",
+			}, nil,
+		)
+
 		flakySection, slowestSection, ok := strings.Cut(got, "#### Slowest files")
 		if !ok {
 			t.Fatalf("summary missing Slowest files section:\n%s", got)
 		}
+
 		assertContains(t, flakySection, "`b-flaky-1`", "`tests/err_flake.py`", "error → passed")
 		assertNotContains(t, flakySection, "expired_only.py", "clean.py")
 		assertOrder(t, slowestSection, "`tests/err_flake.py`", "`tests/expired_only.py`", "`tests/clean.py`")
@@ -340,12 +412,16 @@ func TestQueueStatusStepSummaryAndFlaky(t *testing.T) {
 	t.Run("failed then passed attempts are flaky and stderr caps flaky list at 5", func(t *testing.T) {
 		var testItems []string
 		for i := range 7 {
-			name, firstStatus, dur := fmt.Sprintf("tests/f%d.py", i), "failed", 1000
+			name := fmt.Sprintf("tests/f%d.py", i)
+			firstStatus := "failed"
+			dur := 1000
 			if i == 0 {
 				dur = 3000
 			} else if i == 6 {
-				name, firstStatus = "tests/exp.py", "expired"
+				name = "tests/exp.py"
+				firstStatus = "expired"
 			}
+
 			testItems = append(testItems, fmt.Sprintf(
 				`{"test_index":%d,"test":%q,"state":"passed","generation":2,"predicted_ms":0,"timed":true,"duration_ms":%d,`+
 					`"attempts":[{"attempt_id":"%d.1","generation":1,"lease_id":1,"runner_id":"r0","status":%q,"timed":false,"duration_ms":0,"leased_at_ms":1,"finished_at_ms":2},`+
@@ -382,18 +458,27 @@ func TestQueueStatusStepSummaryAndFlaky(t *testing.T) {
 		if code != 0 {
 			t.Fatalf("--status: code=%d stderr=%s", code, stderr)
 		}
+
 		assertContains(t, stderr, "flaky (passed on retry): tests/f0.py, tests/f1.py, tests/f2.py, tests/f3.py, tests/f4.py, and 1 more")
 
 		got := string(readBytes(t, summaryPath))
 		assertContains(t, got, "| `tests/f0.py` | 2 | failed → passed (3s) |")
 		assertNotContains(t, got, "tests/exp.py")
+		// The same lease is reported for some tests and expired for another.
+		checkQueueOutputs(t, stderr, got,
+			[]string{"queue efficiency unavailable"},
+			[]string{"tests retried:", "reported lease duration:"},
+		)
+
+		assertContains(t, stderr, "wrote report-0.json")
 	})
 
 	t.Run("failed build writes problems and slowest to step summary and exits 1", func(t *testing.T) {
 		srv, wc, _ := newTestQueueServer(t, nil, 0)
 		ctx := context.Background()
 		if _, err := wc.Init(ctx, queue.InitCommand{
-			BuildID: "b-fail-1", RunnerID: "r0",
+			BuildID:       "b-fail-1",
+			RunnerID:      "r0",
 			Config:        queue.Config{Machines: 1, LeaseTTLMS: 60000, BuildTimeoutMS: 600000, MaxAttempts: 1, MaxBatch: 2},
 			Tests:         []string{"tests/broken|file.py", "tests/ok.py"},
 			PredictionsMS: []*int64{nil, nil},
@@ -409,11 +494,14 @@ func TestQueueStatusStepSummaryAndFlaky(t *testing.T) {
 			if lease.Status == queue.LeaseDone {
 				break
 			}
+
 			results := make([]queue.ReportResult, len(lease.Attempts))
 			for i, att := range lease.Attempts {
 				results[i] = queue.ReportResult{
-					AttemptID: att.AttemptID, TestIndex: att.TestIndex, Generation: att.Generation,
-					Outcome: queue.OutcomeFailed,
+					AttemptID:  att.AttemptID,
+					TestIndex:  att.TestIndex,
+					Generation: att.Generation,
+					Outcome:    queue.OutcomeFailed,
 				}
 				if att.Test == "tests/ok.py" {
 					results[i].Outcome = queue.OutcomePassed
@@ -421,8 +509,11 @@ func TestQueueStatusStepSummaryAndFlaky(t *testing.T) {
 					results[i].DurationMS = 4200
 				}
 			}
+
 			if _, err := wc.Report(ctx, "b-fail-1", queue.ReportCommand{
-				RunnerID: "r0", LeaseID: lease.LeaseID, Results: results,
+				RunnerID: "r0",
+				LeaseID:  lease.LeaseID,
+				Results:  results,
 			}); err != nil {
 				t.Fatal(err)
 			}
@@ -454,15 +545,22 @@ func TestQueueStatusStepSummaryAndFlaky(t *testing.T) {
 		}); err != nil {
 			t.Fatal(err)
 		}
+
 		lease, err := wc.Lease(ctx, "b-stale-rep", queue.LeaseCommand{RunnerID: "r0", RequestID: "req-0"})
 		if err != nil {
 			t.Fatal(err)
 		}
+
 		if _, err := wc.Report(ctx, "b-stale-rep", queue.ReportCommand{
-			RunnerID: "r0", LeaseID: lease.LeaseID,
+			RunnerID: "r0",
+			LeaseID:  lease.LeaseID,
 			Results: []queue.ReportResult{{
-				AttemptID: lease.Attempts[0].AttemptID, TestIndex: 0, Generation: 1,
-				Outcome: queue.OutcomePassed, Timed: true, DurationMS: 100,
+				AttemptID:  lease.Attempts[0].AttemptID,
+				TestIndex:  0,
+				Generation: 1,
+				Outcome:    queue.OutcomePassed,
+				Timed:      true,
+				DurationMS: 100,
 			}},
 		}); err != nil {
 			t.Fatal(err)
@@ -476,6 +574,7 @@ func TestQueueStatusStepSummaryAndFlaky(t *testing.T) {
 		if code != 1 {
 			t.Fatalf("status with stale report-1.json: code=%d; want 1\n%s", code, stderr)
 		}
+
 		assertContains(t, stderr, "report-1.json")
 	})
 
@@ -492,15 +591,20 @@ func TestQueueStatusStepSummaryAndFlaky(t *testing.T) {
 		}); err != nil {
 			t.Fatal(err)
 		}
+
 		lease, err := wc.Lease(ctx, "b-esc-1", queue.LeaseCommand{RunnerID: "r0", RequestID: "req-0"})
 		if err != nil {
 			t.Fatal(err)
 		}
+
 		if _, err := wc.Report(ctx, "b-esc-1", queue.ReportCommand{
-			RunnerID: "r0", LeaseID: lease.LeaseID,
+			RunnerID: "r0",
+			LeaseID:  lease.LeaseID,
 			Results: []queue.ReportResult{{
-				AttemptID: lease.Attempts[0].AttemptID, TestIndex: 0, Generation: 1,
-				Outcome: queue.OutcomeFailed,
+				AttemptID:  lease.Attempts[0].AttemptID,
+				TestIndex:  0,
+				Generation: 1,
+				Outcome:    queue.OutcomeFailed,
 			}},
 		}); err != nil {
 			t.Fatal(err)
@@ -515,6 +619,7 @@ func TestQueueStatusStepSummaryAndFlaky(t *testing.T) {
 		if strings.ContainsRune(stderr, '\x1b') {
 			t.Fatalf("stderr contains raw ESC byte:\n%q", stderr)
 		}
+
 		assertContains(t, stderr, `failed: "tests/esc\x1b[31m.py"`)
 	})
 }

@@ -46,10 +46,12 @@ export function checkJSONContentType(contentType: string | null): WireError | nu
   if (!contentType) {
     return null;
   }
+
   const mediaType = contentType.split(";", 1)[0]!.trim().toLowerCase();
   if (mediaType !== "application/json") {
     return wireErr(400, ErrCodeInvalidRequest, "Content-Type must be application/json");
   }
+
   return null;
 }
 
@@ -71,6 +73,7 @@ export async function readBoundedUTF8Body(req: Request, maxBytes: number): Promi
       if (done) {
         break;
       }
+
       if (!value || value.byteLength === 0) {
         continue;
       }
@@ -82,6 +85,7 @@ export async function readBoundedUTF8Body(req: Request, maxBytes: number): Promi
           error: wireErr(413, ErrCodePayloadTooLarge, `request body exceeds ${maxBytes} byte limit`),
         };
       }
+
       chunks.push(value);
     }
   } catch {
@@ -127,6 +131,7 @@ function parseEnvelopeObject(raw: string, allowedKeys: ReadonlySet<string>): Par
       error: wireErr(400, ErrCodeInvalidRequest, `invalid JSON: ${e instanceof Error ? e.message : String(e)}`),
     };
   }
+
   if (!isPlainObject(parsed)) {
     return { ok: false, error: wireErr(400, ErrCodeInvalidRequest, "request body must be a JSON object") };
   }
@@ -138,6 +143,7 @@ function parseEnvelopeObject(raw: string, allowedKeys: ReadonlySet<string>): Par
     if (typeof v !== "number" || !Number.isSafeInteger(v)) {
       return { ok: false, error: wireErr(400, ErrCodeInvalidRequest, 'member "version" must be an integer') };
     }
+
     if (v !== ProtocolVersion) {
       return {
         ok: false,
@@ -159,6 +165,7 @@ function parseEnvelopeObject(raw: string, allowedKeys: ReadonlySet<string>): Par
   if (!Object.prototype.hasOwnProperty.call(parsed, "version")) {
     return { ok: false, error: wireErr(400, ErrCodeInvalidRequest, 'missing required member "version"') };
   }
+
   return { ok: true, value: parsed };
 }
 
@@ -166,52 +173,70 @@ function requireKey(obj: Record<string, unknown>, key: string): WireError | null
   if (!Object.prototype.hasOwnProperty.call(obj, key)) {
     return wireErr(400, ErrCodeInvalidRequest, `missing required member ${JSON.stringify(key)}`);
   }
+
   return null;
 }
 
 function requireString(obj: Record<string, unknown>, key: string): ParseResult<string> {
   const miss = requireKey(obj, key);
-  if (miss) return { ok: false, error: miss };
+  if (miss) {
+    return { ok: false, error: miss };
+  }
+
   const v = obj[key];
   if (typeof v !== "string") {
     return { ok: false, error: wireErr(400, ErrCodeInvalidRequest, `member ${JSON.stringify(key)} must be a string`) };
   }
+
   return { ok: true, value: v };
 }
 
 function requireInt(obj: Record<string, unknown>, key: string): ParseResult<number> {
   const miss = requireKey(obj, key);
-  if (miss) return { ok: false, error: miss };
+  if (miss) {
+    return { ok: false, error: miss };
+  }
+
   const v = obj[key];
   if (typeof v !== "number" || !Number.isSafeInteger(v)) {
     return { ok: false, error: wireErr(400, ErrCodeInvalidRequest, `member ${JSON.stringify(key)} must be an integer`) };
   }
+
   return { ok: true, value: v };
 }
 
 function requireBool(obj: Record<string, unknown>, key: string): ParseResult<boolean> {
   const miss = requireKey(obj, key);
-  if (miss) return { ok: false, error: miss };
+  if (miss) {
+    return { ok: false, error: miss };
+  }
+
   const v = obj[key];
   if (typeof v !== "boolean") {
     return { ok: false, error: wireErr(400, ErrCodeInvalidRequest, `member ${JSON.stringify(key)} must be a boolean`) };
   }
+
   return { ok: true, value: v };
 }
 
 function requireNullableInt(obj: Record<string, unknown>, key: string): ParseResult<number | null> {
   const miss = requireKey(obj, key);
-  if (miss) return { ok: false, error: miss };
+  if (miss) {
+    return { ok: false, error: miss };
+  }
+
   const v = obj[key];
   if (v === null) {
     return { ok: true, value: null };
   }
+
   if (typeof v !== "number" || !Number.isSafeInteger(v)) {
     return {
       ok: false,
       error: wireErr(400, ErrCodeInvalidRequest, `member ${JSON.stringify(key)} must be an integer or null`),
     };
   }
+
   return { ok: true, value: v };
 }
 
@@ -229,6 +254,7 @@ const CONFIG_KEYS: ReadonlySet<string> = new Set([
   "build_timeout_ms",
   "max_attempts",
   "max_batch",
+  "min_batch_duration_ms",
 ]);
 const LEASE_KEYS: ReadonlySet<string> = new Set(["version", "runner_id", "machine_index", "request_id"]);
 const HEARTBEAT_KEYS: ReadonlySet<string> = new Set(["version", "runner_id", "lease_id"]);
@@ -244,20 +270,32 @@ const RESULT_KEYS: ReadonlySet<string> = new Set([
 
 export function parseInitBody(buildID: string, raw: string): ParseResult<InitCommand> {
   const env = parseEnvelopeObject(raw, INIT_KEYS);
-  if (!env.ok) return env;
+  if (!env.ok) {
+    return env;
+  }
+
   const obj = env.value;
 
   const runnerID = requireString(obj, "runner_id");
-  if (!runnerID.ok) return runnerID;
+  if (!runnerID.ok) {
+    return runnerID;
+  }
+
   const machineIndex = requireNullableInt(obj, "machine_index");
-  if (!machineIndex.ok) return machineIndex;
+  if (!machineIndex.ok) {
+    return machineIndex;
+  }
 
   const cfgMiss = requireKey(obj, "config");
-  if (cfgMiss) return { ok: false, error: cfgMiss };
+  if (cfgMiss) {
+    return { ok: false, error: cfgMiss };
+  }
+
   const rawCfg = obj["config"];
   if (!isPlainObject(rawCfg)) {
     return { ok: false, error: wireErr(400, ErrCodeInvalidRequest, 'member "config" must be an object') };
   }
+
   for (const k of Object.keys(rawCfg)) {
     if (!CONFIG_KEYS.has(k)) {
       return { ok: false, error: wireErr(400, ErrCodeInvalidRequest, `unknown config member ${JSON.stringify(k)}`) };
@@ -265,22 +303,40 @@ export function parseInitBody(buildID: string, raw: string): ParseResult<InitCom
   }
 
   const machines = requireInt(rawCfg, "machines");
-  if (!machines.ok) return machines;
+  if (!machines.ok) {
+    return machines;
+  }
+
   const leaseTTL = requireInt(rawCfg, "lease_ttl_ms");
-  if (!leaseTTL.ok) return leaseTTL;
+  if (!leaseTTL.ok) {
+    return leaseTTL;
+  }
+
   const buildTimeout = requireInt(rawCfg, "build_timeout_ms");
-  if (!buildTimeout.ok) return buildTimeout;
+  if (!buildTimeout.ok) {
+    return buildTimeout;
+  }
+
   const maxAttempts = requireInt(rawCfg, "max_attempts");
-  if (!maxAttempts.ok) return maxAttempts;
+  if (!maxAttempts.ok) {
+    return maxAttempts;
+  }
+
   const maxBatch = requireInt(rawCfg, "max_batch");
-  if (!maxBatch.ok) return maxBatch;
+  if (!maxBatch.ok) {
+    return maxBatch;
+  }
 
   const testsMiss = requireKey(obj, "tests");
-  if (testsMiss) return { ok: false, error: testsMiss };
+  if (testsMiss) {
+    return { ok: false, error: testsMiss };
+  }
+
   const rawTests = obj["tests"];
   if (!Array.isArray(rawTests)) {
     return { ok: false, error: wireErr(400, ErrCodeInvalidRequest, 'member "tests" must be an array') };
   }
+
   for (let i = 0; i < rawTests.length; i++) {
     if (typeof rawTests[i] !== "string") {
       return { ok: false, error: wireErr(400, ErrCodeInvalidRequest, `tests[${i}] must be a string`) };
@@ -288,11 +344,15 @@ export function parseInitBody(buildID: string, raw: string): ParseResult<InitCom
   }
 
   const predsMiss = requireKey(obj, "predictions_ms");
-  if (predsMiss) return { ok: false, error: predsMiss };
+  if (predsMiss) {
+    return { ok: false, error: predsMiss };
+  }
+
   const rawPreds = obj["predictions_ms"];
   if (!Array.isArray(rawPreds)) {
     return { ok: false, error: wireErr(400, ErrCodeInvalidRequest, 'member "predictions_ms" must be an array') };
   }
+
   for (let i = 0; i < rawPreds.length; i++) {
     const p = rawPreds[i];
     if (p !== null && (typeof p !== "number" || !Number.isSafeInteger(p))) {
@@ -310,6 +370,14 @@ export function parseInitBody(buildID: string, raw: string): ParseResult<InitCom
     max_attempts: maxAttempts.value,
     max_batch: maxBatch.value,
   };
+  if (Object.hasOwn(rawCfg, "min_batch_duration_ms")) {
+    const minimum = requireInt(rawCfg, "min_batch_duration_ms");
+    if (!minimum.ok) {
+      return minimum;
+    }
+
+    config.min_batch_duration_ms = minimum.value;
+  }
 
   return {
     ok: true,
@@ -326,15 +394,26 @@ export function parseInitBody(buildID: string, raw: string): ParseResult<InitCom
 
 export function parseLeaseBody(raw: string): ParseResult<LeaseCommand> {
   const env = parseEnvelopeObject(raw, LEASE_KEYS);
-  if (!env.ok) return env;
+  if (!env.ok) {
+    return env;
+  }
+
   const obj = env.value;
 
   const runnerID = requireString(obj, "runner_id");
-  if (!runnerID.ok) return runnerID;
+  if (!runnerID.ok) {
+    return runnerID;
+  }
+
   const machineIndex = requireNullableInt(obj, "machine_index");
-  if (!machineIndex.ok) return machineIndex;
+  if (!machineIndex.ok) {
+    return machineIndex;
+  }
+
   const requestID = requireString(obj, "request_id");
-  if (!requestID.ok) return requestID;
+  if (!requestID.ok) {
+    return requestID;
+  }
 
   return {
     ok: true,
@@ -348,13 +427,21 @@ export function parseLeaseBody(raw: string): ParseResult<LeaseCommand> {
 
 export function parseHeartbeatBody(raw: string): ParseResult<HeartbeatCommand> {
   const env = parseEnvelopeObject(raw, HEARTBEAT_KEYS);
-  if (!env.ok) return env;
+  if (!env.ok) {
+    return env;
+  }
+
   const obj = env.value;
 
   const runnerID = requireString(obj, "runner_id");
-  if (!runnerID.ok) return runnerID;
+  if (!runnerID.ok) {
+    return runnerID;
+  }
+
   const leaseID = requireInt(obj, "lease_id");
-  if (!leaseID.ok) return leaseID;
+  if (!leaseID.ok) {
+    return leaseID;
+  }
 
   return {
     ok: true,
@@ -367,16 +454,27 @@ export function parseHeartbeatBody(raw: string): ParseResult<HeartbeatCommand> {
 
 export function parseReportBody(raw: string): ParseResult<ReportCommand> {
   const env = parseEnvelopeObject(raw, REPORT_KEYS);
-  if (!env.ok) return env;
+  if (!env.ok) {
+    return env;
+  }
+
   const obj = env.value;
 
   const runnerID = requireString(obj, "runner_id");
-  if (!runnerID.ok) return runnerID;
+  if (!runnerID.ok) {
+    return runnerID;
+  }
+
   const leaseID = requireInt(obj, "lease_id");
-  if (!leaseID.ok) return leaseID;
+  if (!leaseID.ok) {
+    return leaseID;
+  }
 
   const resMiss = requireKey(obj, "results");
-  if (resMiss) return { ok: false, error: resMiss };
+  if (resMiss) {
+    return { ok: false, error: resMiss };
+  }
+
   const rawResults = obj["results"];
   if (!Array.isArray(rawResults)) {
     return { ok: false, error: wireErr(400, ErrCodeInvalidRequest, 'member "results" must be an array') };
@@ -388,6 +486,7 @@ export function parseReportBody(raw: string): ParseResult<ReportCommand> {
     if (!isPlainObject(item)) {
       return { ok: false, error: wireErr(400, ErrCodeInvalidRequest, `results[${i}] must be an object`) };
     }
+
     for (const k of Object.keys(item)) {
       if (!RESULT_KEYS.has(k)) {
         return {
@@ -398,17 +497,34 @@ export function parseReportBody(raw: string): ParseResult<ReportCommand> {
     }
 
     const attemptID = requireString(item, "attempt_id");
-    if (!attemptID.ok) return attemptID;
+    if (!attemptID.ok) {
+      return attemptID;
+    }
+
     const testIndex = requireInt(item, "test_index");
-    if (!testIndex.ok) return testIndex;
+    if (!testIndex.ok) {
+      return testIndex;
+    }
+
     const generation = requireInt(item, "generation");
-    if (!generation.ok) return generation;
+    if (!generation.ok) {
+      return generation;
+    }
+
     const outcome = requireString(item, "outcome");
-    if (!outcome.ok) return outcome;
+    if (!outcome.ok) {
+      return outcome;
+    }
+
     const timed = requireBool(item, "timed");
-    if (!timed.ok) return timed;
+    if (!timed.ok) {
+      return timed;
+    }
+
     const durationMS = requireInt(item, "duration_ms");
-    if (!durationMS.ok) return durationMS;
+    if (!durationMS.ok) {
+      return durationMS;
+    }
 
     results[i] = {
       attempt_id: attemptID.value,
@@ -494,6 +610,7 @@ export function apiHeaders(extra?: Record<string, string>): Headers {
       h.set(k, v);
     }
   }
+
   return h;
 }
 

@@ -8,6 +8,8 @@ file, and shows the Gradle equivalent under [Common setups](#common-setups).
 The first run has no timings yet, so classes are dealt out evenly. From the
 second run on, each machine gets a balanced share.
 
+See [CI cost and dynamic matrices](../ci-cost.md) for sizing and setup costs.
+
 ## What you need
 
 - Maven with `maven-surefire-plugin` (JUnit 5 / JUnit Platform).
@@ -164,7 +166,7 @@ jobs:
 
 Change `machine: [0, 1, 2, 3]` to use more or fewer machines. The actions are
 shown by tag; if you pin `nuggocto/bunpo` to a commit SHA, also pass
-`with: version: v1.0.3` (matching that commit's tag) so the installed binary is
+`with: version: v1.1.0` (matching that commit's tag) so the installed binary is
 pinned too.
 
 ## Common setups

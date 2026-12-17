@@ -11,6 +11,7 @@ export const MaxDurationMS = 30 * 24 * 60 * 60 * 1000;
 
 const MinLeaseTTLMS = 10_000;
 const MaxLeaseTTLMS = 600_000;
+const MaxMinBatchDurationMS = 24 * 60 * 60 * 1000;
 const MaxBuildTimeoutMS = 24 * 60 * 60 * 1000;
 const MaxAttemptsLimit = 10;
 const MaxBatchLimit = 200;
@@ -93,6 +94,7 @@ export interface Config {
   build_timeout_ms: number;
   max_attempts: number;
   max_batch: number;
+  min_batch_duration_ms?: number;
 }
 
 export function validateConfig(c: Config, lim: Limits): QueueError | null {
@@ -115,6 +117,10 @@ export function validateConfig(c: Config, lim: Limits): QueueError | null {
   }
   if (!Number.isInteger(c.max_batch) || c.max_batch < 1 || c.max_batch > MaxBatchLimit) {
     return errInvalid(`max_batch ${c.max_batch} is outside 1..${MaxBatchLimit}`);
+  }
+  const minimum = c.min_batch_duration_ms;
+  if (minimum !== undefined && (!Number.isInteger(minimum) || minimum < 0 || minimum > MaxMinBatchDurationMS)) {
+    return errInvalid(`min_batch_duration_ms ${minimum} is outside 0..${MaxMinBatchDurationMS}`);
   }
   return null;
 }
@@ -392,8 +398,10 @@ export function validateTestList(
 // matching configDigest in Go's internal/queue.
 export function configDigest(cfg: Config, tests: readonly string[]): string {
   const h = createHash("sha256");
+  const minimum = cfg.min_batch_duration_ms ?? 0;
+  const extension = minimum > 0 ? ` min_batch_duration_ms ${minimum}` : "";
   h.update(
-    `bunpo queue ${ProtocolVersion}\n` +
+    `bunpo queue ${ProtocolVersion}${extension}\n` +
       `machines ${cfg.machines}\n` +
       `lease_ttl_ms ${cfg.lease_ttl_ms}\n` +
       `build_timeout_ms ${cfg.build_timeout_ms}\n` +

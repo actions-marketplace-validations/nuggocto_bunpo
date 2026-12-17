@@ -266,7 +266,12 @@ func TestDriverCancelsCleanlyWithoutGoroutineLeaks(t *testing.T) {
 
 	srv := httptest.NewServer(h)
 	defer srv.Close()
-	client, err := queueapi.NewClient(queueapi.ClientConfig{BaseURL: srv.URL, Token: "write-secret-token-0123456789abcdef", HTTPClient: srv.Client()})
+
+	client, err := queueapi.NewClient(queueapi.ClientConfig{
+		BaseURL:    srv.URL,
+		Token:      "write-secret-token-0123456789abcdef",
+		HTTPClient: srv.Client(),
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -372,7 +377,12 @@ func TestRunSameMachineIndexUsesDistinctBatchFiles(t *testing.T) {
 
 	srv := httptest.NewServer(h)
 	defer srv.Close()
-	client, err := queueapi.NewClient(queueapi.ClientConfig{BaseURL: srv.URL, Token: "write-secret-token-0123456789abcdef", HTTPClient: srv.Client()})
+
+	client, err := queueapi.NewClient(queueapi.ClientConfig{
+		BaseURL:    srv.URL,
+		Token:      "write-secret-token-0123456789abcdef",
+		HTTPClient: srv.Client(),
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -729,8 +739,8 @@ func TestStatusMachineLateConflictOnFailedBuildSuppressesReport(t *testing.T) {
 			BuildID: "failed-late-conflict",
 			Verdict: queue.VerdictFailed,
 			Tests: []queue.TestView{
-				{TestIndex: 0, Test: "tests/a.py", State: queue.StatusPassed, Timed: true, DurationMS: 100},
-				{TestIndex: 1, Test: "tests/b.py", State: queue.StatusFailed},
+				completedTest(0, "tests/a.py", queue.StatusPassed, attempt(1, 1, 10, queue.AttemptPassed)),
+				completedTest(1, "tests/b.py", queue.StatusFailed, attempt(1, 1, 10, queue.AttemptFailed)),
 			},
 		}},
 	})
@@ -761,8 +771,8 @@ func TestStatusMachineLateConflictOnFailedBuildSuppressesReport(t *testing.T) {
 	if done.Verdict != queue.VerdictFailed {
 		t.Fatalf("verdict = %q; want failed", done.Verdict)
 	}
-	if done.HasReport || done.Report != nil {
-		t.Fatalf("expected HasReport=false after late conflict on failed build")
+	if done.HasReport || done.Report != nil || done.Efficiency != nil {
+		t.Fatalf("expected no report or efficiency metrics after late conflict on failed build")
 	}
 	if done.Status == nil || len(done.Status.Conflicts) != 1 {
 		t.Fatalf("expected fresh status with 1 conflict, got %+v", done.Status)
@@ -932,13 +942,18 @@ func TestDriverHeartbeatTimeoutTriggersRetry(t *testing.T) {
 			if dl, ok := req.Context().Deadline(); ok && time.Until(dl) < 10*time.Second {
 				nonHBShortDeadline.Store(true)
 			}
-			return jsonHTTPResponse(`{"version":1,"build_id":"hb-timeout","created":true,"digest":"abc","verdict":"running","test_count":1,"deadline_ms":600000}`), nil
+
+			return jsonHTTPResponse(`{"version":1,"build_id":"hb-timeout","created":true,` +
+				`"digest":"abc","verdict":"running","test_count":1,"deadline_ms":600000}`), nil
 
 		case strings.HasSuffix(req.URL.Path, "/lease"):
 			if dl, ok := req.Context().Deadline(); ok && time.Until(dl) < 10*time.Second {
 				nonHBShortDeadline.Store(true)
 			}
-			return jsonHTTPResponse(`{"version":1,"status":"leased","lease_id":1,"deadline_ms":600000,"attempts":[{"attempt_id":"0.1","test_index":0,"generation":1,"test":"tests/a.py"}],"retry_after_ms":0}`), nil
+
+			return jsonHTTPResponse(`{"version":1,"status":"leased","lease_id":1,"deadline_ms":600000,` +
+				`"attempts":[{"attempt_id":"0.1","test_index":0,"generation":1,"test":"tests/a.py"}],` +
+				`"retry_after_ms":0}`), nil
 
 		case strings.HasSuffix(req.URL.Path, "/heartbeat"):
 			call := hbCalls.Add(1)
@@ -951,18 +966,23 @@ func TestDriverHeartbeatTimeoutTriggersRetry(t *testing.T) {
 				}
 				return nil, req.Context().Err()
 			}
+
 			if call == 2 {
 				retryElapsedNS.Store(time.Now().UnixNano() - firstHBStart.Load())
 			}
+
 			// Second heartbeat (the retry) succeeds and releases the child helper.
 			_ = os.WriteFile(waitFile, []byte("ok"), 0o600)
+
 			return jsonHTTPResponse(`{"version":1,"held":true,"deadline_ms":600000,"verdict":"running"}`), nil
 
 		case strings.HasSuffix(req.URL.Path, "/report"):
 			if dl, ok := req.Context().Deadline(); ok && time.Until(dl) < 10*time.Second {
 				nonHBShortDeadline.Store(true)
 			}
-			return jsonHTTPResponse(`{"version":1,"verdict":"passed","results":[{"attempt_id":"0.1","test_index":0,"generation":1,"disposition":"accepted"}]}`), nil
+
+			return jsonHTTPResponse(`{"version":1,"verdict":"passed",` +
+				`"results":[{"attempt_id":"0.1","test_index":0,"generation":1,"disposition":"accepted"}]}`), nil
 
 		default:
 			t.Errorf("unexpected request path %s", req.URL.Path)

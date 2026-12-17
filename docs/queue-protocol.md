@@ -78,6 +78,7 @@ Dynamic batching starts the test runner once per leased batch instead of once pe
 | `build_timeout_ms` | `lease_ttl_ms` to `86,400,000` (up to 24 h; default `21,600,000` = 6 h) |
 | `max_attempts` | `1` to `10` (default `3`) |
 | `max_batch` | `1` to `200` (default `200`) |
+| `min_batch_duration_ms` | Optional integer from `0` to `86400000` (24 h). Omission and explicit `0` both select guided batching. Reject `null`. |
 | Request body size | `4 MiB` for `POST .../init`; `1 MiB` for all other `POST` endpoints |
 | Stored `init` conflicts per build | Up to `8` unique `(runner_id, got_digest)` conflicts kept; filling entry 8 sets `conflicts_truncated: true`, and duplicates or further conflicts emit no events |
 | Stored stale/conflict attempt records per test | Up to `8` unique records kept; filling entry 8 sets `history_truncated: true`, and duplicates or further records emit no events |
@@ -85,6 +86,8 @@ Dynamic batching starts the test runner once per leased batch instead of once pe
 | Retained builds (Cloudflare Worker) | `BuildIndex` lists at most `200` recent builds (with `expires_at_ms` lazy pruning); each `BuildDO` calls `deleteAll()` `7 days` after finishing |
 | `GET /builds/{build}` summary caps | Up to `256` runner summaries, `20` slowest timed tests, `50` problem tests (`failed` then `unresolved`) |
 | `GET /builds/{build}/tests` page size | Default `200`, max `1,000` |
+
+In v1, omit `config.min_batch_duration_ms` at zero in init requests, events and status responses. Include it when positive. Older records without the field replay with the original guided policy. See [upgrade order](self-hosting.md#upgrading-the-queue) before enabling it.
 
 ## 4. Init digest
 
@@ -102,6 +105,8 @@ max_batch <max_batch>\n
 ...
 <test_{n-1}>\n
 ```
+
+For a positive minimum, replace only the first line with `bunpo queue 1 min_batch_duration_ms <ms>\n`. Write `<ms>` in decimal without leading zeros. At zero, use the byte stream above unchanged.
 
 `<test_i>` are the canonical test paths in byte order. Because paths cannot contain `\n`, the encoding is unambiguous. `predictions_ms` is deliberately excluded so machines with different timing caches agree on the build.
 
@@ -182,7 +187,9 @@ Batch selection on `Lease`:
 - Otherwise (first test has `generation == 0`):
   - Compute `remaining_ms` = sum of `effective_ms` across **all pending tests** (`pending_first` and `pending_retry`).
   - Let `denom = 2 * config.machines`.
-  - If `remaining_ms > 0`: `target_ms = (remaining_ms + denom - 1) / denom` (integer ceiling). Take tests from `pending_first` in deal order, skipping `generation > 0`, adding until `batch_ms >= target_ms` or `len(batch) == config.max_batch` or `pending_first` is exhausted. Always take at least 1 test.
+  - If `remaining_ms > 0`, compute `guided = ceil(remaining_ms / denom)`. Sum `effective_ms` over `pending_first` alone to get `first_pending_ms`.
+    - Set `share = ceil(first_pending_ms / config.machines)` and `target_ms = max(guided, min(config.min_batch_duration_ms, share))`. Use integer ceiling division throughout.
+    - Take at least one test from `pending_first` in deal order. Stop when `batch_ms >= target_ms`, the batch reaches `config.max_batch`, or no first attempts remain.
   - If `remaining_ms == 0`: `target_count = (total_pending + denom - 1) / denom` (integer ceiling), clamped to `[1, config.max_batch]`. Take up to `target_count` tests from `pending_first` in deal order.
 - Sort the chosen batch's attempts in ascending `test_index` order in the `leased` event and response.
 
@@ -236,7 +243,7 @@ Every event has `seq` (1-based monotonic per build, assigned by storage/log), `t
 
 | `type` | Fields |
 | --- | --- |
-| `initialized` | `build_id`, `digest`, `config` (`machines`, `lease_ttl_ms`, `build_timeout_ms`, `max_attempts`, `max_batch`), `deadline_ms`, `tests[]`, `predictions_ms[]` (each `int64 \| null`) |
+| `initialized` | `build_id`, `digest`, `config` (`machines`, `lease_ttl_ms`, `build_timeout_ms`, `max_attempts`, `max_batch`, optional `min_batch_duration_ms`), `deadline_ms`, `tests[]`, `predictions_ms[]` (each `int64 \| null`) |
 | `conflicted` | `runner_id`, `machine_index`, `got_digest`, `reason` |
 | `leased` | `lease_id`, `runner_id`, `machine_index`, `request_id`, `deadline_ms`, `attempts[]` (`{test_index, generation}`) |
 | `reported` | `lease_id`, `runner_id`, `close_lease` (`bool`), `results[]` (`{test_index, generation, outcome, timed, duration_ms, disposition}`; `duplicate` results are never stored) |
@@ -287,7 +294,7 @@ Responses:
     "deadline_ms": 1700021600000
   }
   ```
-- `409 Conflict` (`init_conflict`): test list or config digest differs from the build's stored digest. Message names the difference (config mismatch or test count / first differing test). Persists a `conflicted` event in any build state (including finished builds, flipping `passed -> unresolved`) unless an identical `(runner_id, got_digest)` conflict is already stored or `conflicts_truncated` is already `true`.
+- `409 Conflict` (`init_conflict`): test list or config digest differs from the build's stored digest. If the minima differ, the message must be `min_batch_duration_ms differs: got <ms>, want <ms>` (incoming value first, stored value second), even if other fields differ. Otherwise name the config mismatch, test count or first differing test. Persists a `conflicted` event in any build state (including finished builds, flipping `passed -> unresolved`) unless an identical `(runner_id, got_digest)` conflict is already stored or `conflicts_truncated` is already `true`.
 - `400 Bad Request`: invalid build ID, non-canonical/unsorted/duplicate tests, invalid config or predictions length, unsupported version.
 - `413 Payload Too Large`: body > `4 MiB`.
 - `503 Service Unavailable` (`at_capacity`, or clean `storage_error`).

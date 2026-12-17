@@ -419,7 +419,9 @@ func (l *DiskLog) readBuildFile(name string, lim queue.Limits) (st *queue.State,
 		}
 
 		if records == 0 {
-			if events[0].Type != queue.EventInitialized || events[0].Initialized == nil || BuildFileName(events[0].Initialized.BuildID) != name {
+			first := events[0]
+			if first.Type != queue.EventInitialized || first.Initialized == nil ||
+				BuildFileName(first.Initialized.BuildID) != name {
 				return nil, 0, nil, errors.New("first event does not initialize matching build ID")
 			}
 		}

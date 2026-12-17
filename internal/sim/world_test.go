@@ -788,6 +788,9 @@ func newSimWorld(seed int64, override *faultProfile) (*simWorld, error) {
 		tests: tests,
 		preds: preds,
 	}
+	if override == nil && seed%2 == 0 {
+		w.cfg.MinBatchDurationMS = 10_000
+	}
 	if faults.shortDeadline {
 		w.faultEndMS = w.nowMS + buildTimeout + ttlMS
 	}
@@ -1669,36 +1672,52 @@ func (w *simWorld) startSimCommand(r *simRunner, leaseID int64, attempts []queue
 		return out
 	}
 
+	overlapsOldReport := func() bool {
+		for _, a := range attempts {
+			if _, ok := r.reportOnDisk[a.Test]; ok {
+				return true
+			}
+		}
+		return false
+	}
+
+	hasPoison := slices.ContainsFunc(attempts, func(a queue.LeasedAttemptView) bool {
+		return a.TestIndex == w.faults.poisonIdx
+	})
+
 	switch {
-	case slices.ContainsFunc(attempts, func(a queue.LeasedAttemptView) bool { return a.TestIndex == w.faults.poisonIdx }):
+	case hasPoison:
 		exitCode = 137
 		signaled = true
+
 	case w.faultsActive && w.faults.cmdHang && w.rng.IntN(4) == 0:
 		durMS = w.cfg.LeaseTTLMS*2 + 500
 		files = passAll()
+
 	case w.faultsActive && w.faults.cmdExtraFile && w.rng.IntN(4) == 0:
 		files = passAll()
 		files["tests/unassigned_extra.py"] = junit.File{Seconds: big.NewRat(50, 1000), Cases: 1}
+
 	case w.faultsActive && w.faults.cmdSigSibling && len(attempts) >= 2 && w.rng.IntN(3) == 0:
 		exitCode = 137
 		signaled = true
 		files = passAll()
 		files[attempts[0].Test] = junit.File{Seconds: big.NewRat(80, 1000), Cases: 1, Failed: true}
+
 	case w.faultsActive && w.faults.cmdNonZeroClean && w.rng.IntN(4) == 0:
 		exitCode = 1
 		files = passAll()
+
 	case w.faultsActive && w.faults.cmdTruncated && w.rng.IntN(5) == 0:
 		readErr = errors.New("unexpected EOF in JUnit XML")
 
-	case w.faultsActive && w.faults.cmdNoReport &&
-		(w.rng.IntN(5) == 0 || (r.reportOnDisk != nil && slices.ContainsFunc(attempts, func(a queue.LeasedAttemptView) bool {
-			_, ok := r.reportOnDisk[a.Test]
-			return ok
-		}))):
+	case w.faultsActive && w.faults.cmdNoReport && (w.rng.IntN(5) == 0 || overlapsOldReport()):
+		// Leave files nil so the runner sees no new report.
 
 	case w.faultsActive && w.faults.cmdCrash && w.rng.IntN(5) == 0:
 		exitCode = 137
 		signaled = true
+
 	case w.faultsActive && w.faults.cmdMixedSibling && len(attempts) >= 2 && w.rng.IntN(3) == 0:
 		exitCode = 1
 		files = make(map[string]junit.File, len(attempts))
@@ -1712,13 +1731,16 @@ func (w *simWorld) startSimCommand(r *simRunner, leaseID int64, attempts []queue
 				files[a.Test] = junit.File{Seconds: big.NewRat(0, 1000), Cases: 2, Skipped: 2}
 			}
 		}
+
 	case w.faultsActive && w.faults.cmdFail && w.rng.IntN(5) == 0:
 		exitCode = 1
 		files = passAll()
 		files[attempts[0].Test] = junit.File{Seconds: big.NewRat(90, 1000), Cases: 1, Failed: true}
+
 	case w.faults.cmdSkip && w.rng.IntN(4) == 0:
 		files = passAll()
 		files[attempts[0].Test] = junit.File{Seconds: big.NewRat(0, 1000), Cases: 2, Skipped: 2}
+
 	default:
 		files = passAll()
 	}

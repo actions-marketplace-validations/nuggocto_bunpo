@@ -206,86 +206,97 @@ func generateHostileSeed(t *testing.T, seed int64, variant int) exportedSeed {
 	}
 
 	// 2. Hostile invalid init inputs at and past every bound.
-	mkInit := func(mutate func(*queue.InitCommand)) queue.InitCommand {
-		c := queue.InitCommand{
-			BuildID:       bid,
-			RunnerID:      "r0",
-			Config:        goodCfg,
-			Tests:         []string{"a.py"},
-			PredictionsMS: []*int64{nil},
+	base := queue.InitCommand{
+		BuildID:       bid,
+		RunnerID:      "r0",
+		Config:        goodCfg,
+		Tests:         []string{"a.py"},
+		PredictionsMS: []*int64{nil},
+	}
+	h.initCmd(-1, base)
+
+	for _, value := range []string{"", "-bad", "a..b", strings.Repeat("a", 129)} {
+		cmd := base
+		cmd.BuildID = value
+		h.initCmd(now, cmd)
+	}
+
+	for _, value := range []string{"", "bad/id", strings.Repeat("r", 65)} {
+		cmd := base
+		cmd.RunnerID = value
+		h.initCmd(now, cmd)
+	}
+
+	for _, value := range []*int{intPtr(-1), intPtr(queue.MaxMachines)} {
+		cmd := base
+		cmd.MachineIndex = value
+		h.initCmd(now, cmd)
+	}
+
+	for _, value := range []int{0, queue.MaxMachines + 1} {
+		cmd := base
+		cmd.Config.Machines = value
+		h.initCmd(now, cmd)
+	}
+
+	for _, value := range []int64{lim.MinLeaseTTLMS - 1, queue.MaxLeaseTTLMS + 1} {
+		cmd := base
+		cmd.Config.LeaseTTLMS = value
+		if value > queue.MaxLeaseTTLMS {
+			cmd.Config.BuildTimeoutMS = value
 		}
-		mutate(&c)
-		return c
+		h.initCmd(now, cmd)
 	}
 
-	badInits := []struct {
-		at  int64
-		cmd queue.InitCommand
-	}{
-		{-1, mkInit(func(*queue.InitCommand) {})},
-		{now, mkInit(func(c *queue.InitCommand) { c.BuildID = "" })},
-		{now, mkInit(func(c *queue.InitCommand) { c.BuildID = "-bad" })},
-		{now, mkInit(func(c *queue.InitCommand) { c.BuildID = "a..b" })},
-		{now, mkInit(func(c *queue.InitCommand) { c.BuildID = strings.Repeat("a", 129) })},
-		{now, mkInit(func(c *queue.InitCommand) { c.RunnerID = "" })},
-		{now, mkInit(func(c *queue.InitCommand) { c.RunnerID = "bad/id" })},
-		{now, mkInit(func(c *queue.InitCommand) { c.RunnerID = strings.Repeat("r", 65) })},
-		{now, mkInit(func(c *queue.InitCommand) { c.MachineIndex = intPtr(-1) })},
-		{now, mkInit(func(c *queue.InitCommand) { c.MachineIndex = intPtr(queue.MaxMachines) })},
-		{now, mkInit(func(c *queue.InitCommand) { c.Config.Machines = 0 })},
-		{now, mkInit(func(c *queue.InitCommand) { c.Config.Machines = queue.MaxMachines + 1 })},
-		{now, mkInit(func(c *queue.InitCommand) { c.Config.LeaseTTLMS = lim.MinLeaseTTLMS - 1 })},
-
-		{now, mkInit(func(c *queue.InitCommand) {
-			c.Config.LeaseTTLMS = queue.MaxLeaseTTLMS + 1
-			c.Config.BuildTimeoutMS = queue.MaxLeaseTTLMS + 1
-		})},
-
-		{now, mkInit(func(c *queue.InitCommand) { c.Config.BuildTimeoutMS = c.Config.LeaseTTLMS - 1 })},
-		{now, mkInit(func(c *queue.InitCommand) { c.Config.BuildTimeoutMS = queue.MaxBuildTimeoutMS + 1 })},
-		{now, mkInit(func(c *queue.InitCommand) { c.Config.MaxAttempts = 0 })},
-		{now, mkInit(func(c *queue.InitCommand) { c.Config.MaxAttempts = queue.MaxAttemptsLimit + 1 })},
-		{now, mkInit(func(c *queue.InitCommand) { c.Config.MaxBatch = 0 })},
-		{now, mkInit(func(c *queue.InitCommand) { c.Config.MaxBatch = queue.MaxBatchLimit + 1 })},
-
-		{now, mkInit(func(c *queue.InitCommand) {
-			c.Tests = []string{}
-			c.PredictionsMS = []*int64{}
-		})},
-
-		{now, mkInit(func(c *queue.InitCommand) { c.Tests = []string{"a.py", "b.py"} })},
-
-		{now, mkInit(func(c *queue.InitCommand) {
-			c.Tests = []string{"b.py", "a.py"}
-			c.PredictionsMS = []*int64{nil, nil}
-		})},
-
-		{now, mkInit(func(c *queue.InitCommand) {
-			c.Tests = []string{"a.py", "a.py"}
-			c.PredictionsMS = []*int64{nil, nil}
-		})},
-
-		{now, mkInit(func(c *queue.InitCommand) { c.Tests = []string{"./a.py"} })},
-		{now, mkInit(func(c *queue.InitCommand) { c.Tests = []string{"a/../b.py"} })},
-		{now, mkInit(func(c *queue.InitCommand) { c.Tests = []string{"/abs.py"} })},
-		{now, mkInit(func(c *queue.InitCommand) { c.Tests = []string{"C:/win.py"} })},
-		{now, mkInit(func(c *queue.InitCommand) { c.Tests = []string{`a\b.py`} })},
-		{now, mkInit(func(c *queue.InitCommand) { c.Tests = []string{"a\nb.py"} })},
-		// Non-ASCII UTF-8 byte length boundary: 1,024 4-byte emoji = 4,096 bytes (ok), +1 byte = 4,097 (rejected).
-		{now, mkInit(func(c *queue.InitCommand) { c.Tests = []string{strings.Repeat("😀", 1024) + "a"} })},
-		{now, mkInit(func(c *queue.InitCommand) { c.PredictionsMS = []*int64{int64Ptr(-1)} })},
-		{now, mkInit(func(c *queue.InitCommand) { c.PredictionsMS = []*int64{int64Ptr(timing.MaxDurationMS + 1)} })},
-
-		// UTF-8 vs UTF-16 ordering trap: U+FF01 (0xEF 0xBC 0x81) sorts before U+1F600 (0xF0 0x9F 0x98 0x80).
-		{now, mkInit(func(c *queue.InitCommand) {
-			c.Tests = []string{"t/\U0001F600.py", "t/\uFF01.py"}
-			c.PredictionsMS = []*int64{nil, nil}
-		})},
+	for _, value := range []int64{goodCfg.LeaseTTLMS - 1, queue.MaxBuildTimeoutMS + 1} {
+		cmd := base
+		cmd.Config.BuildTimeoutMS = value
+		h.initCmd(now, cmd)
 	}
 
-	for _, b := range badInits {
-		h.initCmd(b.at, b.cmd)
+	for _, value := range []int{0, queue.MaxAttemptsLimit + 1} {
+		cmd := base
+		cmd.Config.MaxAttempts = value
+		h.initCmd(now, cmd)
 	}
+
+	for _, value := range []int{0, queue.MaxBatchLimit + 1} {
+		cmd := base
+		cmd.Config.MaxBatch = value
+		h.initCmd(now, cmd)
+	}
+
+	for _, value := range []int64{-1, queue.MaxMinBatchDurationMS + 1} {
+		cmd := base
+		cmd.Config.MinBatchDurationMS = value
+		h.initCmd(now, cmd)
+	}
+
+	inventory := func(tests []string, predictions []*int64) {
+		cmd := base
+		cmd.Tests = tests
+		cmd.PredictionsMS = predictions
+		h.initCmd(now, cmd)
+	}
+
+	inventory([]string{}, []*int64{})
+	inventory([]string{"a.py", "b.py"}, base.PredictionsMS)
+	inventory([]string{"b.py", "a.py"}, []*int64{nil, nil})
+	inventory([]string{"a.py", "a.py"}, []*int64{nil, nil})
+
+	for _, path := range []string{
+		"./a.py", "a/../b.py", "/abs.py", "C:/win.py", "a\\b.py", "a\nb.py",
+		strings.Repeat("😀", 1024) + "a", // One byte over the UTF-8 limit.
+	} {
+		inventory([]string{path}, base.PredictionsMS)
+	}
+
+	for _, prediction := range []int64{-1, timing.MaxDurationMS + 1} {
+		inventory(base.Tests, []*int64{int64Ptr(prediction)})
+	}
+
+	// UTF-8 sorts U+FF01 before U+1F600, while UTF-16 reverses the order.
+	inventory([]string{"t/\U0001F600.py", "t/\uFF01.py"}, []*int64{nil, nil})
 
 	// 3. Real build with > 20 tests (to exercise top-20 slowest cap, > 50 problems on some variants,
 	// non-ASCII + supplementary Unicode paths in exact UTF-8 byte order, and exact 4096-byte test path).
@@ -323,6 +334,9 @@ func generateHostileSeed(t *testing.T, seed int64, variant int) exportedSeed {
 	}
 
 	initCfg := goodCfg
+	if variant%2 == 1 {
+		initCfg.MinBatchDurationMS = 10_000
+	}
 	if variant%5 == 1 {
 		// Finish cleanly with skipped tests (no conflicts, no failures) to cover counts.skipped++ and a passed verdict.
 		initCfg.MaxBatch = 6
@@ -650,6 +664,9 @@ func generateHostileSeed(t *testing.T, seed int64, variant int) exportedSeed {
 	if variant%5 == 0 {
 		badCfg := initCfg
 		badCfg.MaxBatch = 1
+		if variant%2 == 1 {
+			badCfg.MinBatchDurationMS = 0
+		}
 		h.initCmd(now+100, queue.InitCommand{BuildID: bid, RunnerID: "conf-cfg", Config: badCfg, Tests: tests, PredictionsMS: preds})
 		// Duplicate conflict -> 0 events.
 		h.initCmd(now+101, queue.InitCommand{BuildID: bid, RunnerID: "conf-cfg", Config: badCfg, Tests: tests, PredictionsMS: preds})

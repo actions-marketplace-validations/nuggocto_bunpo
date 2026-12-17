@@ -225,21 +225,22 @@ type FlakyTest struct {
 
 // Action is one side effect emitted by a sans-I/O machine.
 type Action struct {
-	Kind      ActionKind
-	OpID      uint64
-	Req       Request
-	TimerKind TimerKind
-	TimerGen  uint64
-	AtMS      int64
-	LeaseID   int64
-	Attempts  []queue.LeasedAttemptView
-	Message   string
-	Verdict   queue.Verdict
-	Status    *queueapi.StatusResponse
-	Report    *manifest.RunReport
-	Flaky     []FlakyTest
-	HasReport bool
-	Err       error
+	Kind       ActionKind
+	OpID       uint64
+	Req        Request
+	TimerKind  TimerKind
+	TimerGen   uint64
+	AtMS       int64
+	LeaseID    int64
+	Attempts   []queue.LeasedAttemptView
+	Message    string
+	Verdict    queue.Verdict
+	Status     *queueapi.StatusResponse
+	Report     *manifest.RunReport
+	Flaky      []FlakyTest
+	Efficiency *Efficiency
+	HasReport  bool
+	Err        error
 }
 
 // WorkerConfig configures a sans-I/O live-queue worker Machine.
@@ -392,7 +393,13 @@ func (m *Machine) Step(nowMS int64, ev Event) []Action {
 
 		case phaseStoppingLost:
 			actions := []Action{
-				{Kind: ActLogWarn, Message: fmt.Sprintf("lease %d lost while running; discarding batch and requesting new work", m.curLease.LeaseID)},
+				{
+					Kind: ActLogWarn,
+					Message: fmt.Sprintf(
+						"lease %d lost while running; discarding batch and requesting new work",
+						m.curLease.LeaseID,
+					),
+				},
 			}
 			m.curLease = queueapi.LeaseResponse{}
 			actions = append(actions, m.startFreshLease()...)
@@ -513,7 +520,13 @@ func (m *Machine) handleHeartbeatResponse(nowMS int64, resp Response) []Action {
 
 			nextAt := min(nowMS+delay, m.hbFailStartMS+m.retryCfg.BudgetMS)
 			return []Action{
-				{Kind: ActLogWarn, Message: fmt.Sprintf("heartbeat for lease %d failed (%v); retrying", m.curLease.LeaseID, resp.Err)},
+				{
+					Kind: ActLogWarn,
+					Message: fmt.Sprintf(
+						"heartbeat for lease %d failed (%v); retrying",
+						m.curLease.LeaseID, resp.Err,
+					),
+				},
 				m.setHeartbeatTimer(nextAt),
 			}
 		}
@@ -521,7 +534,13 @@ func (m *Machine) handleHeartbeatResponse(nowMS int64, resp Response) []Action {
 		// Permanent 4xx (400/401/403/404) or protocol error can never succeed:
 		// treat as lost lease so the child stops and the next lease call reports it.
 		actions := []Action{
-			{Kind: ActLogWarn, Message: fmt.Sprintf("heartbeat for lease %d permanently rejected (%v); stopping batch", m.curLease.LeaseID, resp.Err)},
+			{
+				Kind: ActLogWarn,
+				Message: fmt.Sprintf(
+					"heartbeat for lease %d permanently rejected (%v); stopping batch",
+					m.curLease.LeaseID, resp.Err,
+				),
+			},
 		}
 		actions = append(actions, m.onLeaseLost()...)
 		return actions
@@ -544,8 +563,11 @@ func (m *Machine) onHeartbeatBudgetExhausted(err error) []Action {
 	hbErr := fmt.Errorf("heartbeat retry budget exhausted: %w", err)
 	actions := []Action{
 		{
-			Kind:    ActLogWarn,
-			Message: fmt.Sprintf("heartbeat for lease %d failed past %dms retry budget (%v); stopping batch", m.curLease.LeaseID, m.retryCfg.BudgetMS, err),
+			Kind: ActLogWarn,
+			Message: fmt.Sprintf(
+				"heartbeat for lease %d failed past %dms retry budget (%v); stopping batch",
+				m.curLease.LeaseID, m.retryCfg.BudgetMS, err,
+			),
 		},
 	}
 	actions = append(actions, m.cancelForeground()...)
@@ -867,6 +889,7 @@ type StatusMachine struct {
 	status     queueapi.StatusResponse
 	report     manifest.RunReport
 	flaky      []FlakyTest
+	efficiency efficiencyCollector
 	cursor     int
 }
 
@@ -958,6 +981,7 @@ func (s *StatusMachine) Step(nowMS int64, ev Event) []Action {
 				Tests:    make(timing.Report, min(s.status.Counts.Total, queue.MaxTests)),
 			}
 			s.flaky = nil
+			s.efficiency = newEfficiencyCollector()
 			s.cursor = 0
 			s.phase = statusPhasePaging
 			return []Action{s.sendListTests()}
@@ -974,6 +998,7 @@ func (s *StatusMachine) Step(nowMS int64, ev Event) []Action {
 			}
 
 			for _, tv := range page.Tests {
+				s.efficiency.add(tv)
 				if tv.State == queue.StatusPassed && tv.Timed {
 					s.report.Tests[tv.Test] = timing.Observation{Timed: true, MS: tv.DurationMS}
 				} else {
@@ -1020,7 +1045,11 @@ func (s *StatusMachine) Step(nowMS int64, ev Event) []Action {
 			if statusReportEligible(fresh) && fresh.Verdict == s.status.Verdict && fresh.Counts.Total == s.status.Counts.Total {
 				rep := s.report
 				flaky := sortFlakyTests(s.flaky)
-				return []Action{{Kind: ActDone, Verdict: fresh.Verdict, Status: &fresh, Report: &rep, Flaky: flaky, HasReport: true}}
+				return []Action{{
+					Kind: ActDone, Verdict: fresh.Verdict, Status: &fresh,
+					Report: &rep, Flaky: flaky, HasReport: true,
+					Efficiency: s.efficiency.finish(fresh.Counts.Total),
+				}}
 			}
 
 			return []Action{{Kind: ActDone, Verdict: fresh.Verdict, Status: &fresh, HasReport: false}}

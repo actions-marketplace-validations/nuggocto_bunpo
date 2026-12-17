@@ -79,6 +79,7 @@ func run(args []string, getenv func(string) string, stderr io.Writer) int {
 		osFS, err := queueapi.OpenOSLogFS(*dataDir)
 		if err == nil {
 			defer osFS.Close()
+
 			diskLog := queueapi.NewDiskLog(osFS, logger)
 			loaded, err = diskLog.Load(queue.DefaultLimits())
 			eventLog = diskLog
@@ -102,8 +103,13 @@ func run(args []string, getenv func(string) string, stderr io.Writer) int {
 	}
 
 	handler, err := queueapi.NewHandler(queueapi.HandlerConfig{
-		WriteToken: writeTok, ReadToken: readTok, Limits: queue.DefaultLimits(), Log: eventLog, Logger: logger,
-		InitialBuilds: loaded.Builds, InitialDamaged: loaded.Damaged,
+		WriteToken:     writeTok,
+		ReadToken:      readTok,
+		Limits:         queue.DefaultLimits(),
+		Log:            eventLog,
+		Logger:         logger,
+		InitialBuilds:  loaded.Builds,
+		InitialDamaged: loaded.Damaged,
 	})
 	if err != nil {
 		_ = ln.Close()

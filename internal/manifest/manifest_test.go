@@ -13,7 +13,15 @@ import (
 var digestA = strings.Repeat("a", 64)
 
 func TestRoundTrip(t *testing.T) {
-	m := manifest.Manifest{Index: 2, Machines: 3, RunID: "run-42", Speed: "1.6", Digest: digestA, Tests: []string{"a.py", "dir/b.py"}}
+	m := manifest.Manifest{
+		Index:    2,
+		Machines: 3,
+		RunID:    "run-42",
+		Speed:    "1.6",
+		Digest:   digestA,
+		Tests:    []string{"a.py", "dir/b.py"},
+	}
+
 	data, err := manifest.EncodeManifest(m)
 	if err != nil {
 		t.Fatal(err)
@@ -23,7 +31,14 @@ func TestRoundTrip(t *testing.T) {
 		t.Fatalf("manifest round trip = %+v, %v; want %+v", got, err, m)
 	}
 
-	p := manifest.Plan{Machines: 2, RunID: "run-42", Speeds: []string{"1.6", "1"}, Digest: digestA, Shards: [][]string{{"a.py"}, {}}}
+	p := manifest.Plan{
+		Machines: 2,
+		RunID:    "run-42",
+		Speeds:   []string{"1.6", "1"},
+		Digest:   digestA,
+		Shards:   [][]string{{"a.py"}, {}},
+	}
+
 	data, err = manifest.EncodePlan(p)
 	if err != nil {
 		t.Fatal(err)
@@ -33,10 +48,16 @@ func TestRoundTrip(t *testing.T) {
 		t.Fatalf("plan round trip = %+v, %v; want %+v", got, err, p)
 	}
 
-	r := manifest.RunReport{Index: 0, Machines: 1, RunID: "run-42", Tests: timing.Report{
-		"a.py": {Timed: true, MS: 120},
-		"b.py": {Timed: false},
-	}}
+	r := manifest.RunReport{
+		Index:    0,
+		Machines: 1,
+		RunID:    "run-42",
+		Tests: timing.Report{
+			"a.py": {Timed: true, MS: 120},
+			"b.py": {Timed: false},
+		},
+	}
+
 	data, err = manifest.EncodeRunReport(r)
 	if err != nil {
 		t.Fatal(err)
@@ -49,31 +70,52 @@ func TestRoundTrip(t *testing.T) {
 
 func TestEncodeFormats(t *testing.T) {
 	// Pins the wire formats. Changing one needs a new FormatVersion.
-	m, err := manifest.EncodeManifest(manifest.Manifest{Index: 0, Machines: 1, RunID: "r1", Digest: digestA, Tests: []string{"a.py"}})
+	m, err := manifest.EncodeManifest(manifest.Manifest{
+		Index:    0,
+		Machines: 1,
+		RunID:    "r1",
+		Digest:   digestA,
+		Tests:    []string{"a.py"},
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	if want := `{"version":3,"index":0,"machines":1,"run_id":"r1","speed":"1","digest":"` + digestA + `","tests":["a.py"]}`; string(m) != want {
-		t.Fatalf("manifest =\n%s\nwant\n%s", m, want)
+	wantManifest := `{"version":3,"index":0,"machines":1,"run_id":"r1","speed":"1","digest":"` + digestA + `","tests":["a.py"]}`
+	if string(m) != wantManifest {
+		t.Fatalf("manifest =\n%s\nwant\n%s", m, wantManifest)
 	}
 
-	p, err := manifest.EncodePlan(manifest.Plan{Machines: 1, RunID: "r1", Digest: digestA, Shards: [][]string{{"a.py"}}})
+	p, err := manifest.EncodePlan(manifest.Plan{
+		Machines: 1,
+		RunID:    "r1",
+		Digest:   digestA,
+		Shards:   [][]string{{"a.py"}},
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	if want := `{"version":3,"machines":1,"run_id":"r1","speeds":["1"],"digest":"` + digestA + `","shards":[["a.py"]]}`; string(p) != want {
-		t.Fatalf("plan =\n%s\nwant\n%s", p, want)
+	wantPlan := `{"version":3,"machines":1,"run_id":"r1","speeds":["1"],"digest":"` + digestA + `","shards":[["a.py"]]}`
+	if string(p) != wantPlan {
+		t.Fatalf("plan =\n%s\nwant\n%s", p, wantPlan)
 	}
 
-	r, err := manifest.EncodeRunReport(manifest.RunReport{Index: 0, Machines: 1, RunID: "r1", Tests: timing.Report{"a.py": {Timed: true, MS: 5}}})
+	r, err := manifest.EncodeRunReport(manifest.RunReport{
+		Index:    0,
+		Machines: 1,
+		RunID:    "r1",
+		Tests: timing.Report{
+			"a.py": {Timed: true, MS: 5},
+		},
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	if want := `{"version":3,"index":0,"machines":1,"run_id":"r1","tests":{"a.py":{"timed":true,"ms":5}}}`; string(r) != want {
-		t.Fatalf("run report =\n%s\nwant\n%s", r, want)
+	wantReport := `{"version":3,"index":0,"machines":1,"run_id":"r1","tests":{"a.py":{"timed":true,"ms":5}}}`
+	if string(r) != wantReport {
+		t.Fatalf("run report =\n%s\nwant\n%s", r, wantReport)
 	}
 }
 
@@ -137,38 +179,77 @@ func TestDecodeRejects(t *testing.T) {
 }
 
 func TestEncodeRejectsInvalid(t *testing.T) {
-	_, err := manifest.EncodeManifest(manifest.Manifest{Index: 1, Machines: 1, Digest: digestA})
+	_, err := manifest.EncodeManifest(manifest.Manifest{
+		Index:    1,
+		Machines: 1,
+		Digest:   digestA,
+	})
 	if !errors.Is(err, manifest.ErrInvalidFile) {
 		t.Fatalf("error = %v; want %v", err, manifest.ErrInvalidFile)
 	}
 
-	if _, err := manifest.EncodeManifest(manifest.Manifest{Index: 0, Machines: 1, Speed: "1.0", Digest: digestA}); !errors.Is(err, manifest.ErrInvalidFile) {
+	_, err = manifest.EncodeManifest(manifest.Manifest{
+		Index:    0,
+		Machines: 1,
+		Speed:    "1.0",
+		Digest:   digestA,
+	})
+	if !errors.Is(err, manifest.ErrInvalidFile) {
 		t.Fatalf("manifest non-canonical speed error = %v; want %v", err, manifest.ErrInvalidFile)
 	}
 
-	if _, err := manifest.EncodePlan(manifest.Plan{Machines: 1, RunID: "bad\nid", Digest: digestA, Shards: [][]string{{}}}); !errors.Is(err, manifest.ErrInvalidFile) {
+	_, err = manifest.EncodePlan(manifest.Plan{
+		Machines: 1,
+		RunID:    "bad\nid",
+		Digest:   digestA,
+		Shards:   [][]string{{}},
+	})
+	if !errors.Is(err, manifest.ErrInvalidFile) {
 		t.Fatalf("plan invalid run ID error = %v; want %v", err, manifest.ErrInvalidFile)
 	}
 
-	if _, err := manifest.EncodeRunReport(manifest.RunReport{Index: 0, Machines: 1, RunID: "   ", Tests: timing.Report{}}); !errors.Is(err, manifest.ErrInvalidFile) {
+	_, err = manifest.EncodeRunReport(manifest.RunReport{
+		Index:    0,
+		Machines: 1,
+		RunID:    "   ",
+		Tests:    timing.Report{},
+	})
+	if !errors.Is(err, manifest.ErrInvalidFile) {
 		t.Fatalf("report invalid run ID error = %v; want %v", err, manifest.ErrInvalidFile)
 	}
 }
 
 func TestDecodeReturnsZeroOnValidationError(t *testing.T) {
-	if got, err := manifest.DecodeManifest([]byte(`{"version":3,"index":2,"machines":1,"run_id":"","speed":"1","digest":"` + digestA + `","tests":[]}`)); err == nil || !reflect.ValueOf(got).IsZero() {
-		t.Fatalf("DecodeManifest = %+v, %v; want zero value and error", got, err)
+	manifestData := []byte(`{"version":3,"index":2,"machines":1,"run_id":"","speed":"1","digest":"` + digestA + `","tests":[]}`)
+	gotManifest, err := manifest.DecodeManifest(manifestData)
+	if err == nil || !reflect.ValueOf(gotManifest).IsZero() {
+		t.Fatalf("DecodeManifest = %+v, %v; want zero value and error", gotManifest, err)
 	}
 
-	if got, err := manifest.DecodePlan([]byte(`{"version":3,"machines":2,"run_id":"","speeds":["1","1"],"digest":"` + digestA + `","shards":[["a.py"]]}`)); err == nil || !reflect.ValueOf(got).IsZero() {
-		t.Fatalf("DecodePlan = %+v, %v; want zero value and error", got, err)
+	planData := []byte(`{"version":3,"machines":2,"run_id":"","speeds":["1","1"],"digest":"` + digestA + `","shards":[["a.py"]]}`)
+	gotPlan, err := manifest.DecodePlan(planData)
+	if err == nil || !reflect.ValueOf(gotPlan).IsZero() {
+		t.Fatalf("DecodePlan = %+v, %v; want zero value and error", gotPlan, err)
 	}
 
-	if got, err := manifest.DecodeRunReport([]byte(`{"version":3,"index":2,"machines":1,"run_id":"","tests":{}}`)); err == nil || !reflect.ValueOf(got).IsZero() {
-		t.Fatalf("DecodeRunReport = %+v, %v; want zero value and error", got, err)
+	reportData := []byte(`{"version":3,"index":2,"machines":1,"run_id":"","tests":{}}`)
+	gotRunReport, err := manifest.DecodeRunReport(reportData)
+	if err == nil || !reflect.ValueOf(gotRunReport).IsZero() {
+		t.Fatalf("DecodeRunReport = %+v, %v; want zero value and error", gotRunReport, err)
 	}
 }
 
-func manifestErr(b []byte) error { _, err := manifest.DecodeManifest(b); return err }
-func planErr(b []byte) error     { _, err := manifest.DecodePlan(b); return err }
-func reportErr(b []byte) error   { _, err := manifest.DecodeRunReport(b); return err }
+func manifestErr(b []byte) error {
+	_, err := manifest.DecodeManifest(b)
+	return err
+}
+
+func planErr(b []byte) error {
+	_, err := manifest.DecodePlan(b)
+	return err
+}
+
+func reportErr(b []byte) error {
+	_, err := manifest.DecodeRunReport(b)
+	return err
+}

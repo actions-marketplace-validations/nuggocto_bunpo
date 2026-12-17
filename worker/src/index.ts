@@ -29,9 +29,15 @@ const DASHBOARD_CSP =
 
 // Reject "/" and "%" so encoded slashes or dot segments never reach SPA fallback.
 function isDashboardBuildRoute(pathname: string): boolean {
-  if (!pathname.startsWith("/builds/")) return false;
+  if (!pathname.startsWith("/builds/")) {
+    return false;
+  }
+
   const raw = pathname.slice("/builds/".length);
-  if (raw.includes("/") || raw.includes("%")) return false;
+  if (raw.includes("/") || raw.includes("%")) {
+    return false;
+  }
+
   return validBuildID(raw);
 }
 
@@ -93,6 +99,7 @@ export default {
       if (request.method !== "GET") {
         return methodNotAllowed("GET");
       }
+
       return jsonResponse(200, { ok: true });
     }
 
@@ -100,6 +107,7 @@ export default {
       if (isDashboardBuildRoute(path)) {
         return serveDashboardIndex(request, env);
       }
+
       return errorResponse(wireErr(404, ErrCodeNotFound, "not found"));
     }
 
@@ -150,9 +158,11 @@ export default {
       if (request.method !== "GET") {
         return methodNotAllowed("GET");
       }
+
       if (!validBuildID(buildID)) {
         return invalidBuildIDResponse();
       }
+
       return callDO(env, buildID, "status", (stub) => stub.status());
     }
 
@@ -160,13 +170,16 @@ export default {
       if (request.method !== "GET") {
         return methodNotAllowed("GET");
       }
+
       if (!validBuildID(buildID)) {
         return invalidBuildIDResponse();
       }
+
       const parsedQuery = parseListTestsQuery(url);
       if (!parsedQuery.ok) {
         return errorResponse(parsedQuery.error);
       }
+
       return callDO(env, buildID, "listTests", (stub) => stub.listTests(parsedQuery.value));
     }
 
@@ -174,13 +187,16 @@ export default {
       if (request.method !== "POST") {
         return methodNotAllowed("POST");
       }
+
       if (role !== "write") {
         return errorResponse(wireErr(403, ErrCodeForbidden, "write token required"));
       }
+
       const ctErr = checkJSONContentType(request.headers.get("Content-Type"));
       if (ctErr) {
         return errorResponse(ctErr);
       }
+
       if (!validBuildID(buildID)) {
         return invalidBuildIDResponse();
       }
@@ -190,6 +206,7 @@ export default {
       if (!bodyRes.ok) {
         return errorResponse(bodyRes.error);
       }
+
       const rawBody = bodyRes.value;
 
       switch (action) {

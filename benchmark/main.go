@@ -222,10 +222,16 @@ func runMachine(dir string, run, index, total int, list string, timings []byte, 
 	report := filepath.Join(state, "junit.xml")
 	start := time.Now()
 
-	if _, err := command(dir, "", pytest, slices.Concat(
-		[]string{"-q", "-p", "no:cacheprovider", "-o", "junit_family=xunit1", "--junitxml=" + report, "--"},
-		files,
-	)...); err != nil {
+	args := []string{
+		"-q",
+		"-p", "no:cacheprovider",
+		"-o", "junit_family=xunit1",
+		"--junitxml=" + report,
+		"--",
+	}
+	args = slices.Concat(args, files)
+
+	if _, err := command(dir, "", pytest, args...); err != nil {
 		return machineRun{}, err
 	}
 
@@ -286,7 +292,8 @@ func measureSetup(work, pytest string) (time.Duration, error) {
 		return 0, err
 	}
 
-	if err := os.WriteFile(filepath.Join(dir, "test_nothing.py"), []byte("def test_nothing():\n    pass\n"), 0o644); err != nil {
+	testFile := filepath.Join(dir, "test_nothing.py")
+	if err := os.WriteFile(testFile, []byte("def test_nothing():\n    pass\n"), 0o644); err != nil {
 		return 0, err
 	}
 

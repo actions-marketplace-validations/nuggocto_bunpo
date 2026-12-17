@@ -418,6 +418,24 @@ func (o *simOracle) checkShadowBounds() error {
 	return nil
 }
 
+func recordedAcceptance(events []queue.Event, result queue.ReportResult) bool {
+	for _, event := range events {
+		if event.Type != queue.EventReported || event.Reported == nil {
+			continue
+		}
+
+		for _, attempt := range event.Reported.Results {
+			if attempt.TestIndex == result.TestIndex &&
+				attempt.Generation == result.Generation &&
+				attempt.Disposition == queue.DispositionAccepted {
+				return true
+			}
+		}
+	}
+
+	return false
+}
+
 func (o *simOracle) verifyReport(cmd *queue.ReportCommand, resp queueapi.ReportResponse, newEvents []queue.Event) error {
 	resByID := make(map[string]queue.ReportResult, len(cmd.Results))
 	for _, r := range cmd.Results {
@@ -431,15 +449,14 @@ func (o *simOracle) verifyReport(cmd *queue.ReportCommand, resp queueapi.ReportR
 			return fmt.Errorf("oracle: response named unknown attempt %s", d.AttemptID)
 		}
 
-		if d.Disposition == queue.DispositionAccepted && !slices.ContainsFunc(newEvents, func(ev queue.Event) bool {
-			return ev.Type == queue.EventReported && ev.Reported != nil && slices.ContainsFunc(ev.Reported.Results, func(ra queue.ReportedAttempt) bool {
-				return ra.TestIndex == sub.TestIndex && ra.Generation == sub.Generation && ra.Disposition == queue.DispositionAccepted
-			})
-		}) {
+		if d.Disposition == queue.DispositionAccepted && !recordedAcceptance(newEvents, sub) {
 			return fmt.Errorf("oracle: response accepted attempt %s without a stored reported event", d.AttemptID)
 		}
 
-		if prev, wasAcc := o.acceptedAttempt[d.AttemptID]; wasAcc && prev.outcome == sub.Outcome && prev.timed == sub.Timed && prev.durationMS == sub.DurationMS &&
+		prev, wasAccepted := o.acceptedAttempt[d.AttemptID]
+		sameResult := wasAccepted && prev.outcome == sub.Outcome &&
+			prev.timed == sub.Timed && prev.durationMS == sub.DurationMS
+		if sameResult &&
 			d.Disposition != queue.DispositionDuplicate && d.Disposition != queue.DispositionAccepted {
 			return fmt.Errorf("oracle: identical resend of accepted attempt %s got %q; want duplicate", d.AttemptID, d.Disposition)
 		}
@@ -447,7 +464,9 @@ func (o *simOracle) verifyReport(cmd *queue.ReportCommand, resp queueapi.ReportR
 		allDup = allDup && d.Disposition == queue.DispositionDuplicate
 	}
 
-	if allDup && len(resp.Results) > 0 && slices.ContainsFunc(newEvents, func(ev queue.Event) bool { return ev.Type == queue.EventReported }) {
+	if allDup && len(resp.Results) > 0 && slices.ContainsFunc(newEvents, func(ev queue.Event) bool {
+		return ev.Type == queue.EventReported
+	}) {
 		return fmt.Errorf("oracle: all-duplicate report for lease %d emitted reported event", cmd.LeaseID)
 	}
 

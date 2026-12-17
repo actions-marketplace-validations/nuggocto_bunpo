@@ -116,6 +116,70 @@ func TestDiskLogFormatGolden(t *testing.T) {
 	}
 }
 
+func TestDiskLogBatchDurationReplay(t *testing.T) {
+	fs, err := queueapi.OpenOSLogFS(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer fs.Close()
+
+	log := queueapi.NewDiskLog(fs, nil)
+	cases := []struct {
+		buildID      string
+		minimumMS    int64
+		wantAttempts int
+	}{
+		{"legacy", 0, 2},
+		{"minimum", 300, 3},
+	}
+
+	for _, tc := range cases {
+		cfg := defaultTestCfg
+		cfg.MaxBatch = 4
+		cfg.MinBatchDurationMS = tc.minimumMS
+
+		ms := int64(100)
+		events, _, err := queue.DecideInit(queue.NewState(queue.DefaultLimits()), 1000, queue.InitCommand{
+			BuildID:       tc.buildID,
+			RunnerID:      "r",
+			Config:        cfg,
+			Tests:         []string{"a", "b", "c", "d"},
+			PredictionsMS: []*int64{&ms, &ms, &ms, &ms},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		if err := log.Append(t.Context(), tc.buildID, events); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	loaded, err := queueapi.NewDiskLog(fs, nil).Load(queue.DefaultLimits())
+	if err != nil || len(loaded.Builds) != len(cases) {
+		t.Fatalf("load: %+v, %v", loaded, err)
+	}
+
+	byID := make(map[string]*queue.State)
+	for _, st := range loaded.Builds {
+		byID[st.BuildID] = st
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.buildID, func(t *testing.T) {
+			st := byID[tc.buildID]
+			if st == nil {
+				t.Fatalf("missing build %q after replay", tc.buildID)
+			}
+
+			_, lease, err := queue.DecideLease(st, 1100, queue.LeaseCommand{RunnerID: "r", RequestID: "q"})
+			if err != nil || len(lease.Attempts) != tc.wantAttempts {
+				t.Fatalf("replay: got %+v, %v, want %d attempts", lease, err, tc.wantAttempts)
+			}
+		})
+	}
+}
+
 func TestDiskLogDamageAndRecovery(t *testing.T) {
 	baseDir := t.TempDir()
 	baseFS, err := queueapi.OpenOSLogFS(baseDir)

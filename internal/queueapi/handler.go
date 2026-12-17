@@ -167,7 +167,11 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// Authenticate every /api/v1/... request before checking routes, builds, or reading bodies.
 	role := h.authenticate(r)
 	if role == roleNone {
-		writeAPIError(w, &APIError{HTTPStatus: http.StatusUnauthorized, Code: ErrCodeUnauthorized, Message: "missing or invalid bearer token"})
+		writeAPIError(w, &APIError{
+			HTTPStatus: http.StatusUnauthorized,
+			Code:       ErrCodeUnauthorized,
+			Message:    "missing or invalid bearer token",
+		})
 		return
 	}
 
@@ -349,11 +353,12 @@ func (h *Handler) handleInit(w http.ResponseWriter, r *http.Request, buildID str
 		RunnerID:     *raw.RunnerID,
 		MachineIndex: raw.MachineIndex.Value,
 		Config: queue.Config{
-			Machines:       *raw.Config.Machines,
-			LeaseTTLMS:     *raw.Config.LeaseTTLMS,
-			BuildTimeoutMS: *raw.Config.BuildTimeoutMS,
-			MaxAttempts:    *raw.Config.MaxAttempts,
-			MaxBatch:       *raw.Config.MaxBatch,
+			Machines:           *raw.Config.Machines,
+			LeaseTTLMS:         *raw.Config.LeaseTTLMS,
+			BuildTimeoutMS:     *raw.Config.BuildTimeoutMS,
+			MaxAttempts:        *raw.Config.MaxAttempts,
+			MaxBatch:           *raw.Config.MaxBatch,
+			MinBatchDurationMS: int64(raw.Config.MinBatchDurationMS),
 		},
 		Tests:         raw.Tests,
 		PredictionsMS: []*int64(raw.PredictionsMS),
@@ -749,7 +754,11 @@ func (h *Handler) persistAndApply(ctx context.Context, buildID string, entry *bu
 		}
 
 		entry.broken = true
-		h.logger.Error("event append failed with uncertain write state; marking build broken", "build_id", buildID, "events", len(events), "err", err)
+		h.logger.Error("event append failed with uncertain write state; marking build broken",
+			"build_id", buildID,
+			"events", len(events),
+			"err", err,
+		)
 		return &APIError{
 			HTTPStatus: http.StatusInternalServerError,
 			Code:       ErrCodeInternalError,

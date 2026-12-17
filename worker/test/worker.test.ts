@@ -2,6 +2,7 @@ import { env, exports } from "cloudflare:workers";
 import { evictDurableObject, listDurableObjectIds, runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
 import { describe, expect, it, vi } from "vitest";
 import { BuildDO, INDEX_RETRY_INTERVAL_MS, MAX_INDEX_ALARM_RETRIES, RETENTION_MS } from "../src/build-do.ts";
+import { applyEvent, newState } from "../src/core/index.ts";
 import { INDEX_NAME, MAX_INDEX_BUILDS } from "../src/index-core.ts";
 import workerEntry from "../src/index.ts";
 
@@ -40,8 +41,12 @@ async function req(
   body?: string | ReadableStream<Uint8Array>,
 ): Promise<{ status: number; json: Record<string, unknown>; headers: Headers }> {
   const headers: Record<string, string> = {};
-  if (token) headers["Authorization"] = `Bearer ${token}`;
-  if (body !== undefined) headers["Content-Type"] = "application/json; charset=utf-8";
+  if (token) {
+    headers["Authorization"] = `Bearer ${token}`;
+  }
+  if (body !== undefined) {
+    headers["Content-Type"] = "application/json; charset=utf-8";
+  }
 
   const resp = await exports.default.fetch(`http://localhost${path}`, {
     method,
@@ -53,81 +58,82 @@ async function req(
 }
 
 describe("Cloudflare Worker auth, config, streaming bounds, and Durable Object lifecycle", () => {
-  it("refuses every request with 500 when MAX_TESTS is invalid, and 503 when tokens are misconfigured", async () => {
-    for (const badMax of ["0", "-5", "20001", "abc", "", "5000.5", "0500"]) {
+  it.each(["0", "-5", "20001", "abc", "", "5000.5", "0500"])(
+    "returns 500 on health and API requests for MAX_TESTS=%j",
+    async (badMax) => {
       const badEnv = { ...env, MAX_TESTS: badMax } as unknown as Env;
-      const rHealth = await workerEntry.fetch(new Request("http://localhost/healthz"), badEnv);
-      expect(rHealth.status, `MAX_TESTS=${badMax} on /healthz`).toBe(500);
-      const body = (await rHealth.json()) as { error: { code: string } };
-      expect(body.error.code).toBe("server_misconfigured");
 
-      const rApi = await workerEntry.fetch(
+      const health = await workerEntry.fetch(new Request("http://localhost/healthz"), badEnv);
+      expect(health.status).toBe(500);
+      expect(await health.json()).toMatchObject({ error: { code: "server_misconfigured" } });
+
+      const api = await workerEntry.fetch(
         new Request("http://localhost/api/v1/builds", { headers: authHeaders(READ_TOKEN) }),
         badEnv,
       );
-      expect(rApi.status, `MAX_TESTS=${badMax} on /api/v1/builds`).toBe(500);
-    }
+      expect(api.status).toBe(500);
+    },
+  );
 
-    // Missing, short (<16 bytes), and equal tokens fail closed with 503 on /api/v1/...
-    const badTokenEnvs: Partial<Env>[] = [
-      { BUNPO_QUEUE_TOKEN: "", BUNPO_QUEUE_READ_TOKEN: READ_TOKEN },
-      { BUNPO_QUEUE_TOKEN: WRITE_TOKEN, BUNPO_QUEUE_READ_TOKEN: "short-token" },
-      { BUNPO_QUEUE_TOKEN: WRITE_TOKEN, BUNPO_QUEUE_READ_TOKEN: WRITE_TOKEN },
-    ];
-    for (const override of badTokenEnvs) {
-      const badEnv = { ...env, ...override } as unknown as Env;
-      const rHealth = await workerEntry.fetch(new Request("http://localhost/healthz"), badEnv);
-      expect(rHealth.status).toBe(200);
-      const rApi = await workerEntry.fetch(
-        new Request("http://localhost/api/v1/builds", { headers: authHeaders(WRITE_TOKEN) }),
-        badEnv,
-      );
-      expect(rApi.status).toBe(503);
-      const body = (await rApi.json()) as { error: { code: string } };
-      expect(body.error.code).toBe("server_misconfigured");
-    }
+  it.each([
+    ["missing write token", "", READ_TOKEN],
+    ["short read token", WRITE_TOKEN, "short-token"],
+    ["identical tokens", WRITE_TOKEN, WRITE_TOKEN],
+  ])("keeps health available and returns 503 on API requests with %s", async (_, write, read) => {
+    const badEnv = { ...env, BUNPO_QUEUE_TOKEN: write, BUNPO_QUEUE_READ_TOKEN: read } as unknown as Env;
+
+    const health = await workerEntry.fetch(new Request("http://localhost/healthz"), badEnv);
+    expect(health.status).toBe(200);
+
+    const api = await workerEntry.fetch(
+      new Request("http://localhost/api/v1/builds", { headers: authHeaders(WRITE_TOKEN) }),
+      badEnv,
+    );
+    expect(api.status).toBe(503);
+    expect(await api.json()).toMatchObject({ error: { code: "server_misconfigured" } });
   });
 
-  it("serves dashboard static assets with strict headers, zero DO wakes, and JSON 404 on traversal/unknown paths", async () => {
+  describe("dashboard routes", () => {
     const wantCSP =
       "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
-    const beforeDOs = await listDurableObjectIds(env.BUILD_DO);
 
-    // Static assets (served directly by Cloudflare's Static Assets layer using _headers
-    // before the Worker runs, costing 0 Worker requests and 0 DO wakes).
-    for (const [path, wantCT, wantCache] of [
+    function expectHeaders(resp: Response, contentType: string, cache: string) {
+      expect(resp.status).toBe(200);
+      expect(resp.headers.get("Content-Security-Policy")).toBe(wantCSP);
+      expect(resp.headers.get("X-Content-Type-Options")).toBe("nosniff");
+      expect(resp.headers.get("Referrer-Policy")).toBe("no-referrer");
+      expect(resp.headers.get("Cache-Control")).toBe(cache);
+      expect(resp.headers.get("Content-Type") || "").toContain(contentType);
+    }
+
+    it.each([
       ["/", "text/html", "no-cache"],
       ["/dashboard/app.js", "javascript", "public, max-age=300"],
       ["/dashboard/core.js", "javascript", "public, max-age=300"],
       ["/dashboard/style.css", "text/css", "public, max-age=300"],
       ["/dashboard/favicon.svg", "image/svg+xml", "public, max-age=300"],
-    ] as const) {
+    ] as const)("serves static asset %s without creating a build", async (path, contentType, cache) => {
+      const before = await listDurableObjectIds(env.BUILD_DO);
       const resp = await env.ASSETS.fetch(`http://localhost${path}`);
-      expect(resp.status, `ASSETS GET ${path}`).toBe(200);
-      expect(resp.headers.get("Content-Security-Policy"), `CSP on ${path}`).toBe(wantCSP);
-      expect(resp.headers.get("X-Content-Type-Options"), `nosniff on ${path}`).toBe("nosniff");
-      expect(resp.headers.get("Referrer-Policy"), `Referrer-Policy on ${path}`).toBe("no-referrer");
-      expect(resp.headers.get("Cache-Control"), `Cache-Control on ${path}`).toBe(wantCache);
-      expect(resp.headers.get("Content-Type") || "", `CT on ${path}`).toContain(wantCT);
-      expect((await resp.text()).length, `non-empty body on ${path}`).toBeGreaterThan(0);
-    }
 
-    // Build deep-link routes (including IDs with dots) miss Static Assets and are
-    // handled by the Worker via env.ASSETS without waking any Durable Object.
-    for (const path of ["/builds/release-1.2.3", "/builds/app.js"]) {
-      const resp = await exports.default.fetch(`http://localhost${path}`);
-      expect(resp.status, `GET ${path}`).toBe(200);
-      expect(resp.headers.get("Content-Security-Policy"), `CSP on ${path}`).toBe(wantCSP);
-      expect(resp.headers.get("X-Content-Type-Options"), `nosniff on ${path}`).toBe("nosniff");
-      expect(resp.headers.get("Referrer-Policy"), `Referrer-Policy on ${path}`).toBe("no-referrer");
-      expect(resp.headers.get("Cache-Control"), `Cache-Control on ${path}`).toBe("no-cache");
-      expect(resp.headers.get("Content-Type") || "", `CT on ${path}`).toContain("text/html");
-      expect(await resp.text()).toContain("<title>Bunpō Queue</title>");
-    }
+      expectHeaders(resp, contentType, cache);
+      expect((await resp.text()).length).toBeGreaterThan(0);
+      expect(await listDurableObjectIds(env.BUILD_DO)).toHaveLength(before.length);
+    });
 
-    // Traversal, directory listing, _headers, and unknown routes return 404 from ASSETS
-    // and JSON 404 from the Worker fallback.
-    for (const badPath of [
+    it.each(["/builds/release-1.2.3", "/builds/app.js"])(
+      "serves the dashboard at %s without creating a build",
+      async (path) => {
+        const before = await listDurableObjectIds(env.BUILD_DO);
+        const resp = await exports.default.fetch(`http://localhost${path}`);
+
+        expectHeaders(resp, "text/html", "no-cache");
+        expect(await resp.text()).toContain("<title>Bunpō Queue</title>");
+        expect(await listDurableObjectIds(env.BUILD_DO)).toHaveLength(before.length);
+      },
+    );
+
+    it.each([
       "/dashboard",
       "/dashboard/",
       "/dashboard/nope.js",
@@ -138,28 +144,29 @@ describe("Cloudflare Worker auth, config, streaming bounds, and Durable Object l
       "/builds/a..b",
       "/builds/a/b",
       "/unknown-route",
-    ]) {
-      const assetResp = await env.ASSETS.fetch(`http://localhost${badPath}`);
-      expect(assetResp.status, `ASSETS GET ${badPath}`).toBe(404);
-      const resp = await exports.default.fetch(`http://localhost${badPath}`);
-      expect(resp.status, `Worker GET ${badPath}`).toBe(404);
-      const body = (await resp.json()) as { version: number; error: { code: string } };
-      expect(body.version, `JSON 404 version on ${badPath}`).toBe(1);
-      expect(body.error.code, `JSON 404 code on ${badPath}`).toBe("not_found");
-    }
+    ])("returns a JSON 404 for %s after a static asset miss", async (path) => {
+      const before = await listDurableObjectIds(env.BUILD_DO);
+      const url = `http://localhost${path}`;
 
-    const afterDOs = await listDurableObjectIds(env.BUILD_DO);
-    expect(afterDOs.length).toBe(beforeDOs.length);
+      const asset = await env.ASSETS.fetch(url);
+      expect(asset.status).toBe(404);
+
+      const resp = await exports.default.fetch(url);
+      expect(resp.status).toBe(404);
+      expect(await resp.json()).toMatchObject({ version: 1, error: { code: "not_found" } });
+      expect(await listDurableObjectIds(env.BUILD_DO)).toHaveLength(before.length);
+    });
   });
 
-  it("checks auth in Worker before waking any DO and enforces MAX_TESTS", async () => {
+  it("checks auth before waking any Durable Object", async () => {
     const beforeIds = await listDurableObjectIds(env.BUILD_DO);
     const badAuth = await req("GET", "/api/v1/builds/uncreated-auth-check", "wrong-token-0123456789");
     expect(badAuth.status).toBe(401);
     const afterIds = await listDurableObjectIds(env.BUILD_DO);
     expect(afterIds.length).toBe(beforeIds.length);
+  });
 
-    // Over MAX_TESTS (5000 default) returns 400 invalid_request.
+  it("rejects builds above the default MAX_TESTS limit of 5000", async () => {
     const tooMany = Array.from({ length: 5001 }, (_, i) => `t/${String(i).padStart(5, "0")}.py`);
     const preds = new Array<null>(5001).fill(null);
     const r = await req(
@@ -215,6 +222,74 @@ describe("Cloudflare Worker auth, config, streaming bounds, and Durable Object l
     const r = await req("POST", "/api/v1/builds/stream-bound/lease", WRITE_TOKEN, stream);
     expect(r.status).toBe(413);
     expect((r.json["error"] as { code: string }).code).toBe("payload_too_large");
+  });
+
+  it.each([null, "1", 1.5, false, -1, 86_400_001])("rejects min_batch_duration_ms=%j", async (value) => {
+    const body = JSON.parse(makeInitBody());
+    body.config.min_batch_duration_ms = value;
+
+    const result = await req("POST", "/api/v1/builds/minimum-wire/init", WRITE_TOKEN, JSON.stringify(body));
+
+    expect(result.status).toBe(400);
+    if (value === -1 || value === 86_400_001) {
+      expect(result.json["error"]).toMatchObject({
+        message: `min_batch_duration_ms ${value} is outside 0..86400000`,
+      });
+    }
+  });
+
+  it("treats an explicit zero batch minimum as legacy init", async () => {
+    const path = "/api/v1/builds/minimum-wire/init";
+    const body = JSON.parse(makeInitBody());
+    body.config.min_batch_duration_ms = 0;
+
+    const zero = await req("POST", path, WRITE_TOKEN, JSON.stringify(body));
+    expect(zero.json["created"]).toBe(true);
+
+    const status = await req("GET", "/api/v1/builds/minimum-wire", READ_TOKEN);
+    expect(status.json["config"]).not.toHaveProperty("min_batch_duration_ms");
+
+    const legacy = await req("POST", path, WRITE_TOKEN, makeInitBody());
+    expect(legacy.json).toMatchObject({ created: false, digest: zero.json["digest"] });
+  });
+
+  it("restores the minimum after eviction and caps it at a share of pending first attempts", async () => {
+    const bid = "minimum-eviction";
+    const path = `/api/v1/builds/${bid}`;
+    const stub = env.BUILD_DO.get(env.BUILD_DO.idFromName(bid));
+
+    const body = JSON.parse(makeInitBody());
+    body.config.max_batch = 6;
+    body.config.min_batch_duration_ms = 86_400_000;
+    body.tests = ["a", "b", "c", "d", "e", "f"];
+    body.predictions_ms = [100, 100, 100, 100, 100, 100];
+
+    const init = await req("POST", path + "/init", WRITE_TOKEN, JSON.stringify(body));
+    expect(init.status).toBe(200);
+
+    // Older Workers pass the stored header directly to the core during replay.
+    const header = await runInDurableObject(stub, async (_inst, state) => {
+      const row = state.storage.sql.exec<{ payload: string }>(
+        "SELECT payload FROM event_log ORDER BY seq LIMIT 1",
+      ).one();
+      return JSON.parse(row.payload)[0];
+    });
+    expect(() => applyEvent(newState(), header, { trustedInit: true })).toThrow("unknown event type");
+    await evictDurableObject(stub);
+
+    const lease = await req(
+      "POST",
+      path + "/lease",
+      WRITE_TOKEN,
+      JSON.stringify({ version: 1, runner_id: "runner-a", machine_index: 0, request_id: "first" }),
+    );
+    expect(lease.json["attempts"]).toHaveLength(3);
+
+    const conflict = await req("POST", path + "/init", WRITE_TOKEN, makeInitBody());
+    expect(conflict.status).toBe(409);
+    expect(conflict.json["error"]).toMatchObject({
+      message: "min_batch_duration_ms differs: got 0, want 86400000",
+    });
   });
 
   it("survives eviction at mid-build and eviction between every request of a full build", async () => {
@@ -274,7 +349,9 @@ describe("Cloudflare Worker auth, config, streaming bounds, and Durable Object l
         }),
       );
       expect(repR.status).toBe(200);
-      for (const a of attempts) accepted.add(a.test_index);
+      for (const a of attempts) {
+        accepted.add(a.test_index);
+      }
       await evictDurableObject(stub);
 
       if (repR.json["verdict"] === "passed") {
@@ -647,7 +724,13 @@ describe("Cloudflare Worker auth, config, streaming bounds, and Durable Object l
       makeInitBody({
         tests: ["only.py"],
         predictions_ms: [100],
-        config: { machines: 1, lease_ttl_ms: 30_000, build_timeout_ms: 300_000, max_attempts: 3, max_batch: 1 },
+        config: {
+          machines: 1,
+          lease_ttl_ms: 30_000,
+          build_timeout_ms: 300_000,
+          max_attempts: 3,
+          max_batch: 1,
+        },
       }),
       now,
     );
@@ -837,23 +920,38 @@ describe("Cloudflare Worker auth, config, streaming bounds, and Durable Object l
     await stub.init(
       bid,
       makeInitBody({
-        config: { machines: 3, lease_ttl_ms: ttlMS, build_timeout_ms: 300_000, max_attempts: 3, max_batch: 1 },
+        config: {
+          machines: 3,
+          lease_ttl_ms: ttlMS,
+          build_timeout_ms: 300_000,
+          max_attempts: 3,
+          max_batch: 1,
+        },
         tests: ["t/1.py", "t/2.py", "t/3.py"],
         predictions_ms: [100, 100, 100],
       }),
       now,
     );
 
-    // Three leases: l1 reports (closed by report), l2 expires (closed by expiry), l3 heartbeats past grace.
-    const l1 = JSON.parse(
-      (await stub.lease(JSON.stringify({ version: 1, runner_id: "r1", machine_index: 0, request_id: "q1" }), now)).body,
-    ) as { lease_id: number; attempts: { attempt_id: string; test_index: number; generation: number }[] };
-    const l2 = JSON.parse(
-      (await stub.lease(JSON.stringify({ version: 1, runner_id: "r2", machine_index: 1, request_id: "q2" }), now)).body,
-    ) as { lease_id: number };
-    const l3 = JSON.parse(
-      (await stub.lease(JSON.stringify({ version: 1, runner_id: "r3", machine_index: 2, request_id: "q3" }), now)).body,
-    ) as { lease_id: number; attempts: { attempt_id: string; test_index: number; generation: number }[] };
+    async function lease(runnerID: string, machineIndex: number, requestID: string) {
+      const body = JSON.stringify({
+        version: 1,
+        runner_id: runnerID,
+        machine_index: machineIndex,
+        request_id: requestID,
+      });
+
+      const response = await stub.lease(body, now);
+      return JSON.parse(response.body) as {
+        lease_id: number;
+        attempts: { attempt_id: string; test_index: number; generation: number }[];
+      };
+    }
+
+    // The first lease reports, the second expires, and the third keeps heartbeating.
+    const l1 = await lease("r1", 0, "q1");
+    const l2 = await lease("r2", 1, "q2");
+    const l3 = await lease("r3", 2, "q3");
 
     // Close l1 via report at t+1s.
     now += 1_000;
@@ -890,9 +988,7 @@ describe("Cloudflare Worker auth, config, streaming bounds, and Durable Object l
 
     // Advance past l2's expiry (t+12s); l1's runner requests a lease which expires l2, then l3 heartbeats past grace.
     now += 6_000;
-    const l4 = JSON.parse(
-      (await stub.lease(JSON.stringify({ version: 1, runner_id: "r1", machine_index: 0, request_id: "q4" }), now)).body,
-    ) as { lease_id: number; attempts: { attempt_id: string; test_index: number; generation: number }[] };
+    const l4 = await lease("r1", 0, "q4");
     await stub.heartbeat(JSON.stringify({ version: 1, runner_id: "r3", lease_id: l3.lease_id }), now);
     const metaAfterExpire = await runInDurableObject(stub, async (_inst, state) => {
       const row = state.storage.sql
@@ -982,7 +1078,13 @@ describe("Cloudflare Worker auth, config, streaming bounds, and Durable Object l
       makeInitBody({
         tests: ["a.py"],
         predictions_ms: [100],
-        config: { machines: 1, lease_ttl_ms: 10_000, build_timeout_ms: timeoutMS, max_attempts: 3, max_batch: 1 },
+        config: {
+          machines: 1,
+          lease_ttl_ms: 10_000,
+          build_timeout_ms: timeoutMS,
+          max_attempts: 3,
+          max_batch: 1,
+        },
       }),
       start,
     );
@@ -1049,7 +1151,13 @@ describe("Cloudflare Worker auth, config, streaming bounds, and Durable Object l
       makeInitBody({
         tests: ["b.py"],
         predictions_ms: [100],
-        config: { machines: 1, lease_ttl_ms: 10_000, build_timeout_ms: timeoutMS, max_attempts: 3, max_batch: 1 },
+        config: {
+          machines: 1,
+          lease_ttl_ms: 10_000,
+          build_timeout_ms: timeoutMS,
+          max_attempts: 3,
+          max_batch: 1,
+        },
       }),
       start,
     );
@@ -1096,12 +1204,22 @@ describe("Cloudflare Worker auth, config, streaming bounds, and Durable Object l
     const stub = env.BUILD_DO.get(env.BUILD_DO.idFromName(bid));
     const start = Date.now();
     const body = makeInitBody({
-      config: { machines: 1, lease_ttl_ms: 30_000, build_timeout_ms: 300_000, max_attempts: 1, max_batch: 1 },
+      config: {
+        machines: 1,
+        lease_ttl_ms: 30_000,
+        build_timeout_ms: 300_000,
+        max_attempts: 1,
+        max_batch: 1,
+      },
       tests: ["a.py", "b.py"],
       predictions_ms: [200, 100],
     });
     await stub.init(bid, body, start);
-    await stub.lease(JSON.stringify({ version: 1, runner_id: "runner-a", machine_index: 0, request_id: "q1" }), start);
+    await stub.lease(
+      JSON.stringify({ version: 1, runner_id: "runner-a", machine_index: 0, request_id: "q1" }),
+      start,
+    );
+
     await runInDurableObject(stub, async (inst: BuildDO) => {
       const target = inst as unknown as { env: { BUILD_INDEX: unknown } };
       target.env = {
@@ -1119,11 +1237,21 @@ describe("Cloudflare Worker auth, config, streaming bounds, and Durable Object l
         version: 1,
         runner_id: "runner-a",
         lease_id: 1,
-        results: [{ attempt_id: "0.1", test_index: 0, generation: 1, outcome: "failed", timed: false, duration_ms: 0 }],
+        results: [
+          {
+            attempt_id: "0.1",
+            test_index: 0,
+            generation: 1,
+            outcome: "failed",
+            timed: false,
+            duration_ms: 0,
+          },
+        ],
       }),
       now,
     );
     expect(report.status).toBe(200);
+
     const alarm = () => runInDurableObject(stub, async (_inst, state) => state.storage.getAlarm());
     const retry = now + INDEX_RETRY_INTERVAL_MS;
     await expect.poll(alarm).toBe(retry);
@@ -1131,6 +1259,7 @@ describe("Cloudflare Worker auth, config, streaming bounds, and Durable Object l
     // Wake with the real index binding and no further client requests.
     await evictDurableObject(stub);
     await stub.runAlarmAt(retry);
+
     const list = await req("GET", "/api/v1/builds", READ_TOKEN);
     expect(list.json["builds"]).toContainEqual(
       expect.objectContaining({ build_id: bid, verdict: "running", failed_count: 1 }),
@@ -1146,7 +1275,13 @@ describe("Cloudflare Worker auth, config, streaming bounds, and Durable Object l
     const initR = await stub.init(
       bid,
       makeInitBody({
-        config: { machines: 1, lease_ttl_ms: 30_000, build_timeout_ms: 300_000, max_attempts: 1, max_batch: 1 },
+        config: {
+          machines: 1,
+          lease_ttl_ms: 30_000,
+          build_timeout_ms: 300_000,
+          max_attempts: 1,
+          max_batch: 1,
+        },
         tests: ["t/1.py", "t/2.py", "t/3.py", "t/4.py"],
         predictions_ms: [400, 300, 200, 100],
       }),
@@ -1245,7 +1380,13 @@ describe("Cloudflare Worker auth, config, streaming bounds, and Durable Object l
       const initR = await stub.init(
         bid,
         makeInitBody({
-          config: { machines: 2, lease_ttl_ms: ttlMS, build_timeout_ms: 300_000, max_attempts: 3, max_batch: 1 },
+          config: {
+            machines: 2,
+            lease_ttl_ms: ttlMS,
+            build_timeout_ms: 300_000,
+            max_attempts: 3,
+            max_batch: 1,
+          },
           tests: ["tests/a.py", "tests/b.py"],
           predictions_ms: [200, 100],
         }),
@@ -1439,7 +1580,13 @@ describe("Cloudflare Worker auth, config, streaming bounds, and Durable Object l
       makeInitBody({
         tests: ["only.py"],
         predictions_ms: [100],
-        config: { machines: 1, lease_ttl_ms: 60_000, build_timeout_ms: 10_000_000, max_attempts: 1, max_batch: 1 },
+        config: {
+          machines: 1,
+          lease_ttl_ms: 60_000,
+          build_timeout_ms: 10_000_000,
+          max_attempts: 1,
+          max_batch: 1,
+        },
       }),
       now,
     );
@@ -1470,7 +1617,16 @@ describe("Cloudflare Worker auth, config, streaming bounds, and Durable Object l
         version: 1,
         runner_id: "runner-a",
         lease_id: leaseID,
-        results: [{ attempt_id: "0.1", test_index: 0, generation: 1, outcome: "passed", timed: true, duration_ms: 50 }],
+        results: [
+          {
+            attempt_id: "0.1",
+            test_index: 0,
+            generation: 1,
+            outcome: "passed",
+            timed: true,
+            duration_ms: 50,
+          },
+        ],
       }),
       now,
     );

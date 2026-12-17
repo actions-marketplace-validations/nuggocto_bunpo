@@ -342,14 +342,18 @@ export function decideInit(s: State, nowMS: number, cmd: InitCommand): DecideOut
   const digest = configDigest(cmd.config, cmd.tests);
 
   if (!s.initialized) {
-    const deadlineMS = nowMS + cmd.config.build_timeout_ms;
+    const config = { ...cmd.config };
+    if (config.min_batch_duration_ms === 0) {
+      delete config.min_batch_duration_ms;
+    }
+    const deadlineMS = nowMS + config.build_timeout_ms;
     const ev: QueueEvent = {
       type: "initialized",
       at_ms: nowMS,
       initialized: {
         build_id: cmd.build_id,
         digest,
-        config: { ...cmd.config },
+        config,
         deadline_ms: deadlineMS,
         tests: cmd.tests.slice(),
         predictions_ms: cmd.predictions_ms.slice(),
@@ -413,6 +417,11 @@ export function decideInit(s: State, nowMS: number, cmd: InitCommand): DecideOut
 function describeInitDiff(s: State, cmd: InitCommand): string {
   const sc = s.config;
   const cc = cmd.config;
+  const got = cc.min_batch_duration_ms ?? 0;
+  const want = sc.min_batch_duration_ms ?? 0;
+  if (got !== want) {
+    return `min_batch_duration_ms differs: got ${got}, want ${want}`;
+  }
   if (
     sc.machines !== cc.machines ||
     sc.lease_ttl_ms !== cc.lease_ttl_ms ||
@@ -589,7 +598,7 @@ function leaseResponseFromLease(s: State, lease: Lease, deadlineMS: number): Lea
 }
 
 // First attempts always precede retries; retries are dealt one test at a time.
-// Batch size targets ceil(remaining_ms / (2 * machines)), or
+// Guided batching targets ceil(remaining_ms / (2 * machines)), or
 // ceil(pending / (2 * machines)) when every prediction is 0, capped by max_batch.
 function selectBatch(s: State, ov: ExpiryOverlay): number[] {
   const maxBatch = s.config.max_batch;
@@ -604,6 +613,7 @@ function selectBatch(s: State, ov: ExpiryOverlay): number[] {
   const firstPending: number[] = [];
   let firstRetry = -1;
   let remainingMS = 0;
+  let firstPendingMS = 0;
   let totalPending = 0;
 
   for (let i = 0; i < s.dealOrder.length; i++) {
@@ -615,6 +625,7 @@ function selectBatch(s: State, ov: ExpiryOverlay): number[] {
     const t = s.tests[idx]!;
     remainingMS += t.effectiveMS;
     if (t.generation === 0) {
+      firstPendingMS += t.effectiveMS;
       if (firstPending.length < maxBatch) {
         firstPending.push(idx);
       }
@@ -635,7 +646,10 @@ function selectBatch(s: State, ov: ExpiryOverlay): number[] {
     return firstPending.slice(0, targetCount);
   }
 
-  const targetMS = Math.floor((remainingMS + denom - 1) / denom);
+  const guided = Math.ceil(remainingMS / denom);
+  // Retries run alone, so only first attempts can contribute to a fair share.
+  const share = Math.ceil(firstPendingMS / s.config.machines);
+  const targetMS = Math.max(guided, Math.min(s.config.min_batch_duration_ms ?? 0, share));
   const batch: number[] = [];
   let batchMS = 0;
   for (let i = 0; i < firstPending.length; i++) {

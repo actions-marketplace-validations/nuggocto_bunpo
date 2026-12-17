@@ -1,0 +1,140 @@
+# gh workflow run estimate-trial.yml --ref shrek
+# Check cold fallback, then drive real shards from one measured run per suite.
+# The 5s target models test times plus 1s setup. Job startup and installs are extra.
+name: Estimate trial
+on: workflow_dispatch
+permissions:
+  contents: read
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      matrix: ${{ steps.choose.outputs.matrix }}
+      generation: ${{ steps.choose.outputs.generation }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/go
+      - name: Build once and create six one-second files per suite
+        run: |
+          mkdir -p trial/{pytest,playwright}/tests
+          go build -o trial/bunpo ./cmd/bunpo
+          cp scripts/estimate-trial.sh trial/run.sh
+          sed -n 's/^PYTEST=//p' internal/junit/testdata/generate.sh > trial/pytest/version
+          sed -n 's/^PLAYWRIGHT=//p' internal/junit/testdata/generate.sh > trial/playwright/version
+          cd trial
+          for i in {1..6}; do
+            printf 'import time\ndef test_delay():\n    time.sleep(1)\n' > "pytest/tests/test_$i.py"
+            cat > "playwright/tests/$i.spec.js" <<'JS'
+          const { test } = require('@playwright/test');
+          test('delay', async () => { await new Promise(resolve => setTimeout(resolve, 1000)); });
+          JS
+          done
+          echo "module.exports = { testDir: './tests', globalSetup: './setup.js' };" > playwright/playwright.config.js
+          echo 'module.exports = async () => { await new Promise(resolve => setTimeout(resolve, 1000)); };' > playwright/setup.js
+      - id: choose
+        name: Measure, estimate and plan
+        working-directory: trial
+        run: |
+          estimate() {
+            ../bunpo estimate --max-machines 4 --target 5s --setup 1s --format json < tests.txt > estimate.json
+            cat estimate.json >&2
+            jq -er --arg expected "$1" '
+                select(.version == 1 and .tests == 6 and .status == $expected) |
+                if .status == "no_history" then ([4, .tests] | min)
+                elif .status == "ok" then (.recommended_machines // .fastest_machines)
+                else error("unexpected history") end' estimate.json
+          }
+          for suite in pytest playwright; do
+            cd "$suite"
+            printf '%s\n' tests/* > tests.txt
+            cold=$(estimate no_history)
+            test "$cold" = 4
+            (
+              export BUNPO_RUN_ID="$GITHUB_RUN_ID-warmup"
+              ../bunpo split --total 1 --index 0 < tests.txt > mine.txt
+              bash ../run.sh 0
+              ../bunpo verify < tests.txt
+              ../bunpo merge
+            )
+            total=$(estimate ok)
+            # Six seconds of serial work fit on two machines with 1s setup.
+            test "$total" = 2
+            echo "- $suite chose $cold machines cold and $total after warmup." | tee -a "$GITHUB_STEP_SUMMARY"
+            ../bunpo plan --total "$total" < tests.txt
+            jq -cn --arg suite "$suite" --argjson n "$total" '{suite: $suite, index: range($n)}' >> ../jobs.jsonl
+            cd ..
+          done
+          matrix=$(jq -sc '{include: .}' jobs.jsonl)
+          echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
+          echo "generation=$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
+          tar -cf snapshot.tar -- bunpo run.sh */version */tests.txt */tests/*.* playwright/*.js */.bunpo/{plan,timings}.json
+      - name: Check that the guide keeps failed pytest shards red
+        run: |
+          export PATH="$PWD/trial/pytest/venv/bin:$PATH"
+          command -v pytest
+          go test -count=1 -v -run '^TestCICostMatrix$' ./guidecheck
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: snapshot-${{ github.run_attempt }}
+          path: trial/snapshot.tar
+          retention-days: 1
+
+  test:
+    needs: plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    strategy:
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: snapshot-${{ needs.plan.outputs.generation }}
+      - env:
+          SUITE: ${{ matrix.suite }}
+          INDEX: ${{ matrix.index }}
+        run: |
+          tar -xf snapshot.tar
+          cd "$SUITE"
+          ../bunpo split --plan --index "$INDEX" > mine.txt
+          bash ../run.sh "$INDEX"
+          mkdir -p "../results/$SUITE"
+          cp .bunpo/{manifest,report}-"$INDEX".json "../results/$SUITE/"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: shard-${{ needs.plan.outputs.generation }}-${{ matrix.suite }}-${{ matrix.index }}
+          path: results/
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 1
+
+  verify:
+    needs: [plan, test]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: snapshot-${{ needs.plan.outputs.generation }}
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: shard-${{ needs.plan.outputs.generation }}-*
+          merge-multiple: true
+          path: results
+      - name: Check assignments and require two measured runs per file
+        run: |
+          tar -xf snapshot.tar
+          for suite in pytest playwright; do
+            cd "$suite"
+            cp ../results/"$suite"/*.json .bunpo/
+            ../bunpo verify < tests.txt
+            ../bunpo merge
+            jq -e '.tests | length == 6 and all(.[]; (.samples | length == 2 and all(. > 0)))' .bunpo/timings.json
+            cd ..
+          done

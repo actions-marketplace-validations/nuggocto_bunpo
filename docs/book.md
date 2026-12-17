@@ -6,7 +6,7 @@ operation.
 
 ## Status
 
-Both static mode (`split`, `plan`, `record`, `merge`, `verify`) and the
+Both static mode (`estimate`, `split`, `plan`, `record`, `merge`, `verify`) and the
 self-hosted live queue (`--queue`, `--status`, `bunpo-server`, the Cloudflare
 Worker in `worker/`, and the shared dashboard) are implemented. A tag builds
 release binaries for `bunpo` and `bunpo-server`, `action.yml` installs `bunpo`
@@ -294,14 +294,15 @@ Commands open it as an `os.Root`, so no name inside it can escape through
 
 | File | Written by | Read by |
 | --- | --- | --- |
-| `timings.json` | `merge` | `split`, `plan`, `merge`, `--queue` |
+| `timings.json` | `merge` | `estimate`, `split`, `plan`, `merge`, `summary`, `--queue` |
 | `manifest-<index>.json` | `split` | `record`, `verify` |
 | `report-<index>.json` | `record`, `--queue --status` (`report-0.json`) | `merge` |
 | `plan.json` | `plan` | `split --plan` |
 | `queue-<runner-id>.txt` | `--queue` | child test command (`BUNPO_TESTS_FILE`) |
 
-Standard output carries only test lists. Messages go to standard error. Exit
-status is 0 on success, 1 when a check fails, and 2 for bad usage or input.
+`split` writes test lists to standard output. `estimate` and `summary` write
+reports there. Diagnostics go to standard error. Exit status is 0 on success,
+1 when a check fails, and 2 for bad usage or input.
 
 Messages go through one `console` (`cmd/bunpo/console.go`):
 
@@ -401,10 +402,17 @@ and restore only the timing cache.
   affecting others. Accepted files and the directory are `fsync`ed once before
   serving. Restored running builds reset active lease deadlines to
   `now + lease_ttl_ms`, and retention or capacity eviction deletes non-broken
-  files before allowing reuse of the build ID.
+  files before allowing reuse of the build ID. Before rolling back, follow
+  the [queue upgrade instructions](self-hosting.md#upgrading-the-queue).
+  Version 1.0.3 treats an unrecognized initialization record at EOF as
+  an empty log and deletes it.
 - **Cloudflare Worker (`worker/`)** serves the same HTTP JSON protocol on
   SQLite-backed Durable Objects (`BuildDO` per build, `BuildIndex` for the
-  200-build list). Secrets (`BUNPO_QUEUE_TOKEN`, `BUNPO_QUEUE_READ_TOKEN`) are
+  200-build list). For a positive `min_batch_duration_ms`, `BuildDO` stores
+  the initialization header as `initialized_with_minimum`. Older Workers
+  trust the stored digest without recomputing it. They reject this unknown
+  event before granting leases, which prevents them from silently ignoring
+  the minimum after a rollback. Secrets (`BUNPO_QUEUE_TOKEN`, `BUNPO_QUEUE_READ_TOKEN`) are
   never stored in `worker/wrangler.jsonc` (use `.dev.vars` locally or
   `wrangler secret`). Idle Durable Objects hibernate after ~10 s. To keep dead
   runners from staying alive across repeated wakes, `BuildDO` persists active
@@ -450,6 +458,10 @@ and restore only the timing cache.
   up, or hidden). See
   [docs/cli.md](cli.md) for every command and flag and
   [docs/self-hosting.md](self-hosting.md) for deployment.
+- **`estimate`** reads the current test list from standard input and compares
+  [equal-speed splits](#estimating-runner-time). It reads `timings.json` if
+  present and writes only to standard output and standard error. A missing
+  directory or cache gives a report with no history.
 - **`summary`** reads `timings.json` and writes the slowest timed files
   (median, min–max range, sample count) to standard output as aligned plain
   text (`--format text`, default) or Markdown (`--format markdown`), capped by
@@ -771,9 +783,10 @@ comma-separated positive decimals relative to a speed-1 reference machine (up
 to 6 decimal places, `<= 1,000,000`, optional spaces around commas). For
 different speeds the splitter compares ratios by exact 128-bit unsigned
 multiplication (`math/bits.Mul64`). For equal speeds the denominators cancel,
-so it compares loads, then counts, then machine indexes. When every speed
-is equal and every duration is zero, all loads stay tied. The splitter deals
-tests in byte order round robin, skipping the sort and machine search.
+so the splitter keeps machines in a min-heap ordered by load, then test
+count, then machine index, all ascending. After each assignment it restores
+the heap order. If speeds are equal and all durations are zero, the splitter
+skips both the sort and the heap and deals tests round robin in byte order.
 Because `record` multiplies observed durations by each
 machine's speed from `manifest-<index>.json` back to speed-1 baseline units,
 timings recorded on a faster machine are never divided by speed twice on
@@ -806,6 +819,31 @@ bound to about 1.58).
 | `DefaultSpeeds()` | Whether every machine has the default speed factor of `1` |
 | `Dominant()` | One test exceeds the fastest machine's proportional share (`largest / max(speeds) > total / sum(speeds)`) |
 | `EmptyShards()` | Machines with no tests |
+
+### Estimating runner time
+
+`split.Estimate` computes the same effective times as `split`, sorts once,
+then deals the tests again for each machine count from 1 through the smaller
+of `--max-machines` and the test count. Keeping just the loads and counts for
+each split avoids building a plan per row. The comparison assumes equal
+speeds and simultaneous starts. The CLI rejects a nonempty `BUNPO_SPEEDS`.
+
+Setup adds once to the busiest machine's load for elapsed time, and once
+per machine to the sum of all test times for runner time. A test that takes
+four minutes with 30 seconds of setup rules out a four-minute target on
+any number of machines. Bunpō still shows the fastest split, preferring
+fewer machines on ties. Without a target it recommends that split. With a
+target it recommends the smallest count that finishes on time, or leaves
+the recommendation empty if every split misses.
+
+Unknown tests get the inventory median. If no current test has a positive
+time, Bunpō skips the comparison. A [dynamic matrix](ci-cost.md) can read
+the [JSON result](cli.md#bunpo-estimate), choose a fallback when needed,
+then run `bunpo plan --total N` on the same list and cache. Give every
+machine that plan and run `bunpo split --plan` with the same run ID.
+
+[Decision 5](decisions/0005-estimate.md) explains why the estimate uses the
+static splitter and assumes equal machine speeds.
 
 ### The digest
 
@@ -989,16 +1027,22 @@ deciding from applying:
 ### Init digest, batching, and retries
 
 - **Init digest:** SHA-256 over protocol version, config (`machines`,
-  `lease_ttl_ms`, `build_timeout_ms`, `max_attempts`, `max_batch`), and sorted
+  `lease_ttl_ms`, `build_timeout_ms`, `max_attempts`, `max_batch` and any positive
+  `min_batch_duration_ms`), and sorted
   canonical test paths. `predictions_ms` is excluded so runners with different
   caches agree. A differing `init` returns `409 init_conflict` and records a
   `conflicted` event even after the build passed (flipping `passed` to
   `unresolved`).
 - **Deal order and batching:** First attempts (`generation == 0`) come before
   retries (`generation > 0`), longest predicted duration first, then byte
-  order. Each first-attempt lease packs tests until reaching
-  `ceil(remaining_ms / (2 * machines))` (or `ceil(remaining_pending / (2 * machines))`
-  when predictions are 0), clamped to `[1, max_batch]`. Retried tests
+  order. By default, the server targets half a machine's share of all
+  pending time, including retries, rounded up to whole milliseconds.
+  `--min-batch-duration` can raise that target to save runner startups.
+  The server caps the requested minimum at one configured machine's share
+  of pending first attempts, so late workers can still help. See
+  [Decision 6](decisions/0006-setup-aware-batching.md) for the tradeoff.
+  When pending time is zero, the server uses test counts instead and ignores
+  the minimum. Every lease respects `max_batch`. Retried tests
   (`generation > 0`) are always leased alone so a test that kills its runner
   cannot take healthy siblings down with it.
   With `max_batch = 1`, both servers track the next first attempt in deal
@@ -1058,6 +1102,22 @@ old filter's response but keeps the timeline, even for a finished build.
   `/tests`, re-checks `/status` once after the last page to confirm the verdict,
   counts, and zero-conflict state still hold, and only then writes
   `report-0.json` (`machines: 1`) so `bunpo merge` can update `timings.json`.
+
+### Queue batch statistics
+
+During that same pass over `/tests`, the client groups attempts by lease ID.
+Tests in one batch can span pages. Each distinct lease counts once toward
+batch size statistics (median and maximum), once as a first attempt or retry,
+and once as reported or expired. Only reported leases contribute to the
+median and longest elapsed time. The server measures that interval from
+lease to report, so it includes runner startup and communication.
+
+A test that passes on its third attempt counts as one retried test, two
+extra attempts and one recovery. If both earlier leases expired, the test
+counts as recovered but does not appear on the flaky list. Inconsistent
+attempt records can suppress the statistics, and bad timestamps can hide
+lease durations alone. Neither changes the verdict or timing report. Both
+servers already return the necessary fields in the [queue protocol](queue-protocol.md).
 
 ## Limits
 

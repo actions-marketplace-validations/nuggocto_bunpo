@@ -97,38 +97,56 @@ func TestReadStopsAtFileLimit(t *testing.T) {
 }
 
 func TestReadLinesBounds(t *testing.T) {
-	t.Run("size limit", func(t *testing.T) {
-		r := strings.NewReader(strings.Repeat("a.py 1\n", 100))
-		_, err := readLines(r, 64, 1000, MaxFiles)
-		if !errors.Is(err, ErrInvalidReport) || !strings.Contains(err.Error(), "over the size limit of 64 bytes") {
-			t.Fatalf("error = %v; want the size limit", err)
-		}
-	})
+	tests := []struct {
+		name               string
+		input              string
+		maxBytes           int64
+		maxLines, maxFiles int
+		wantMsg            string
+	}{
+		{
+			name:     "size limit",
+			input:    strings.Repeat("a.py 1\n", 100),
+			maxBytes: 64,
+			maxLines: 1000,
+			maxFiles: MaxFiles,
+			wantMsg:  "over the size limit of 64 bytes",
+		},
+		{
+			name:     "size limit beats bad data past the limit",
+			input:    strings.Repeat("a.py 1\n", 10) + "not-a-valid-line\n",
+			maxBytes: 64,
+			maxLines: 10,
+			maxFiles: MaxFiles,
+			wantMsg:  "over the size limit of 64 bytes",
+		},
+		{
+			name:     "line limit",
+			input:    "a.py 1\nb.py 2\nc.py 3\n",
+			maxBytes: 1024,
+			maxLines: 2,
+			maxFiles: MaxFiles,
+			wantMsg:  "more than 2 lines",
+		},
+		{
+			name:     "file limit",
+			input:    "a.py 1\na.py 2\nb.py 1\nc.py 1\n",
+			maxBytes: 1024,
+			maxLines: 10,
+			maxFiles: 2,
+			wantMsg:  "more than 2 files",
+		},
+	}
 
-	t.Run("size limit beats bad data past the limit", func(t *testing.T) {
-		// Bytes past maxBytes must not be parsed and mask the size-limit error.
-		r := strings.NewReader(strings.Repeat("a.py 1\n", 10) + "not-a-valid-line\n")
-		_, err := readLines(r, 64, 10, MaxFiles)
-		if !errors.Is(err, ErrInvalidReport) || !strings.Contains(err.Error(), "over the size limit of 64 bytes") {
-			t.Fatalf("error = %v; want the size limit", err)
-		}
-	})
-
-	t.Run("line limit", func(t *testing.T) {
-		r := strings.NewReader("a.py 1\nb.py 2\nc.py 3\n")
-		_, err := readLines(r, 1024, 2, MaxFiles)
-		if !errors.Is(err, ErrInvalidReport) || !strings.Contains(err.Error(), "more than 2 lines") {
-			t.Fatalf("error = %v; want the line limit", err)
-		}
-	})
-
-	t.Run("file limit", func(t *testing.T) {
-		r := strings.NewReader("a.py 1\na.py 2\nb.py 1\nc.py 1\n")
-		_, err := readLines(r, 1024, 10, 2)
-		if !errors.Is(err, ErrInvalidReport) || !strings.Contains(err.Error(), "more than 2 files") {
-			t.Fatalf("error = %v; want the file limit", err)
-		}
-	})
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			r := strings.NewReader(tc.input)
+			_, err := readLines(r, tc.maxBytes, tc.maxLines, tc.maxFiles)
+			if !errors.Is(err, ErrInvalidReport) || !strings.Contains(err.Error(), tc.wantMsg) {
+				t.Fatalf("error = %v, want invalid report mentioning %q", err, tc.wantMsg)
+			}
+		})
+	}
 }
 
 func TestReadLinesSkipMarker(t *testing.T) {

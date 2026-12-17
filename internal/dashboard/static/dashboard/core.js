@@ -28,18 +28,24 @@ export function isValidBuildID(id) {
 }
 
 export function parseRoute(pathname) {
-  if (pathname === "/" || pathname === "/index.html") return { view: "builds" };
+  if (pathname === "/" || pathname === "/index.html") {
+    return { view: "builds" };
+  }
+
   if (pathname.startsWith("/builds/")) {
     const raw = pathname.slice("/builds/".length);
     if (!raw.includes("/")) {
       try {
         const id = decodeURIComponent(raw);
-        if (isValidBuildID(id)) return { view: "build", buildID: id };
+        if (isValidBuildID(id)) {
+          return { view: "build", buildID: id };
+        }
       } catch {
         return { view: "not_found" };
       }
     }
   }
+
   return { view: "not_found" };
 }
 
@@ -48,9 +54,18 @@ export function buildPath(buildID) {
 }
 
 export function formatDuration(ms) {
-  if (typeof ms !== "number" || !Number.isFinite(ms) || ms < 0) return "—";
-  if (ms < 1_000) return `${Math.round(ms)} ms`;
-  if (ms < 60_000) return `${(ms / 1_000).toFixed(1)} s`;
+  if (typeof ms !== "number" || !Number.isFinite(ms) || ms < 0) {
+    return "—";
+  }
+
+  if (ms < 1_000) {
+    return `${Math.round(ms)} ms`;
+  }
+
+  if (ms < 60_000) {
+    return `${(ms / 1_000).toFixed(1)} s`;
+  }
+
   const sec = Math.floor(ms / 1_000);
   const h = Math.floor(sec / 3600);
   const m = Math.floor((sec % 3600) / 60);
@@ -59,19 +74,34 @@ export function formatDuration(ms) {
 
 // Untimed attempts carry duration_ms=0 on the wire; show wall time when positive, else omit.
 export function formatAttemptDuration(a) {
-  if (a?.timed && typeof a.duration_ms === "number" && a.duration_ms >= 0) return formatDuration(a.duration_ms);
-  if (a?.leased_at_ms > 0 && a?.finished_at_ms > a.leased_at_ms) return formatDuration(a.finished_at_ms - a.leased_at_ms);
+  if (a?.timed && typeof a.duration_ms === "number" && a.duration_ms >= 0) {
+    return formatDuration(a.duration_ms);
+  }
+
+  if (a?.leased_at_ms > 0 && a?.finished_at_ms > a.leased_at_ms) {
+    return formatDuration(a.finished_at_ms - a.leased_at_ms);
+  }
+
   return "";
 }
 
 export function formatTimeLeft(deadlineMS, nowMS, verdict) {
-  if (verdict !== "running") return "Finished";
-  if (typeof deadlineMS !== "number") return "—";
+  if (verdict !== "running") {
+    return "Finished";
+  }
+
+  if (typeof deadlineMS !== "number") {
+    return "—";
+  }
+
   return deadlineMS <= nowMS ? "Deadline reached" : `${formatDuration(deadlineMS - nowMS)} left`;
 }
 
 export function formatTimestamp(ms) {
-  if (typeof ms !== "number" || !Number.isFinite(ms) || ms <= 0) return "—";
+  if (typeof ms !== "number" || !Number.isFinite(ms) || ms <= 0) {
+    return "—";
+  }
+
   return new Date(ms).toISOString().replace("T", " ").slice(0, 19) + " UTC";
 }
 
@@ -89,11 +119,16 @@ export function createGuardedLoader(fetchJSON) {
     current: () => gen,
     isCurrent: (g) => g === gen,
     async fetch(path, expectedGen) {
-      if (expectedGen !== gen) return { stale: true };
+      if (expectedGen !== gen) {
+        return { stale: true };
+      }
       try {
         const value = await fetchJSON(path);
         // apiFetch returns null for an unreadable body. Retry before rendering or replacing a page.
-        if (value === null) throw new Error("Invalid JSON response");
+        if (value === null) {
+          throw new Error("Invalid JSON response");
+        }
+
         return expectedGen === gen ? { stale: false, ok: true, value } : { stale: true };
       } catch (error) {
         return expectedGen === gen ? { stale: false, ok: false, error } : { stale: true };
@@ -105,20 +140,35 @@ export function createGuardedLoader(fetchJSON) {
 export async function fetchBuildInitial(loader, gen, buildID, testsQS, onStatus, filterIsCurrent = () => true) {
   const enc = encodeURIComponent(buildID);
   const st = await loader.fetch(`/api/v1/builds/${enc}`, gen);
-  if (st.stale || !st.ok) return st;
-  if (onStatus) onStatus(st.value);
+  if (st.stale || !st.ok) {
+    return st;
+  }
+
+  if (onStatus) {
+    onStatus(st.value);
+  }
+
   const [tl, tests] = await Promise.all([
     loader.fetch(`/api/v1/builds/${enc}/tests?cursor=0&limit=${PAGE_LIMIT}`, gen),
     loader.fetch(`/api/v1/builds/${enc}/tests?${testsQS}`, gen),
   ]);
-  if (tl.stale || tests.stale || !loader.isCurrent(gen)) return { stale: true };
-  if (!tl.ok) return tl;
+  if (tl.stale || tests.stale || !loader.isCurrent(gen)) {
+    return { stale: true };
+  }
+
+  if (!tl.ok) {
+    return tl;
+  }
   // A filter click starts its own request. Keep the unfiltered timeline
   // but discard both results and errors for the superseded filter.
   if (!filterIsCurrent()) {
     return { stale: false, ok: true, value: { status: st.value, timeline: tl.value, tests: null } };
   }
-  if (!tests.ok) return tests;
+
+  if (!tests.ok) {
+    return tests;
+  }
+
   return { stale: false, ok: true, value: { status: st.value, timeline: tl.value, tests: tests.value } };
 }
 
@@ -132,8 +182,14 @@ export async function fetchRefreshedPages(loader, gen, pathForCursor, pageCount)
 
   for (let i = 0; i < targetPages && cursor !== null; i++) {
     const res = await loader.fetch(pathForCursor(cursor), gen);
-    if (res.stale || !loader.isCurrent(gen)) return { stale: true };
-    if (!res.ok) return res;
+    if (res.stale || !loader.isCurrent(gen)) {
+      return { stale: true };
+    }
+
+    if (!res.ok) {
+      return res;
+    }
+
     const page = res.value;
     tests.push(...(page.tests || []));
     cursor = page.next_cursor ?? null;
@@ -147,10 +203,18 @@ export async function refreshBuild(loader, gen, opts) {
   const { buildID, detailsLastSeenMS, manual, tlPages, testsPages, testsQuery, onStatus } = opts;
   const enc = encodeURIComponent(buildID);
   const stRes = await loader.fetch(`/api/v1/builds/${enc}`, gen);
-  if (stRes.stale || !loader.isCurrent(gen)) return { stale: true };
-  if (!stRes.ok) return stRes;
+  if (stRes.stale || !loader.isCurrent(gen)) {
+    return { stale: true };
+  }
+
+  if (!stRes.ok) {
+    return stRes;
+  }
+
   const st = stRes.value;
-  if (onStatus) onStatus(st);
+  if (onStatus) {
+    onStatus(st);
+  }
 
   // The final report can share a millisecond with the previous poll. Reload before polling stops.
   if (!manual && st.verdict === "running" && detailsLastSeenMS === st.last_seen_ms) {
@@ -161,9 +225,17 @@ export async function refreshBuild(loader, gen, opts) {
     fetchRefreshedPages(loader, gen, (c) => `/api/v1/builds/${enc}/tests?cursor=${c}&limit=${PAGE_LIMIT}`, Math.max(1, tlPages)),
     fetchRefreshedPages(loader, gen, (c) => `/api/v1/builds/${enc}/tests?${testsQuery(c)}`, Math.max(1, testsPages)),
   ]);
-  if (tlRes.stale || testsRes.stale || !loader.isCurrent(gen)) return { stale: true };
-  if (!tlRes.ok) return tlRes;
-  if (!testsRes.ok) return testsRes;
+  if (tlRes.stale || testsRes.stale || !loader.isCurrent(gen)) {
+    return { stale: true };
+  }
+
+  if (!tlRes.ok) {
+    return tlRes;
+  }
+
+  if (!testsRes.ok) {
+    return testsRes;
+  }
 
   return {
     stale: false,
@@ -199,8 +271,15 @@ export function buildTimeline(status, tests, nowMS) {
         };
         leases.set(a.lease_id, entry);
       }
-      if (a.leased_at_ms < entry.startMS) entry.startMS = a.leased_at_ms;
-      if (fin > entry.endMS) entry.endMS = fin;
+
+      if (a.leased_at_ms < entry.startMS) {
+        entry.startMS = a.leased_at_ms;
+      }
+
+      if (fin > entry.endMS) {
+        entry.endMS = fin;
+      }
+
       entry.counts[a.status] = (entry.counts[a.status] || 0) + 1;
       entry.tests.push({ test: t.test, generation: a.generation, status: a.status, durationText: formatAttemptDuration(a) });
     }
@@ -215,19 +294,32 @@ export function buildTimeline(status, tests, nowMS) {
   let maxMS = status?.finished_at_ms > 0 ? status.finished_at_ms : status?.last_seen_ms || 0;
 
   for (const entry of leases.values()) {
-    if (entry.startMS < minMS) minMS = entry.startMS;
-    if (entry.endMS > maxMS) maxMS = entry.endMS;
+    if (entry.startMS < minMS) {
+      minMS = entry.startMS;
+    }
+
+    if (entry.endMS > maxMS) {
+      maxMS = entry.endMS;
+    }
+
     let lane = laneMap.get(entry.runnerID);
     if (!lane) {
       lane = { runnerID: entry.runnerID, machineIndex: entry.machineIndex, firstSeenMS: entry.startMS, bars: [] };
       laneMap.set(entry.runnerID, lane);
     }
+
     const kind = leaseStatus(entry.counts);
     lane.bars.push({ ...entry, kind, meta: statusMeta(kind) });
   }
 
-  if (!Number.isFinite(minMS)) return { minMS: 0, maxMS: 0, spanMS: 0, lanes: [] };
-  if (maxMS <= minMS) maxMS = minMS + 1;
+  if (!Number.isFinite(minMS)) {
+    return { minMS: 0, maxMS: 0, spanMS: 0, lanes: [] };
+  }
+
+  if (maxMS <= minMS) {
+    maxMS = minMS + 1;
+  }
+
   const spanMS = maxMS - minMS;
 
   const lanes = [...laneMap.values()]
@@ -235,8 +327,14 @@ export function buildTimeline(status, tests, nowMS) {
     .sort((a, b) => {
       const am = a.machineIndex ?? Number.MAX_SAFE_INTEGER;
       const bm = b.machineIndex ?? Number.MAX_SAFE_INTEGER;
-      if (am !== bm) return am - bm;
-      if (a.firstSeenMS !== b.firstSeenMS) return a.firstSeenMS - b.firstSeenMS;
+      if (am !== bm) {
+        return am - bm;
+      }
+
+      if (a.firstSeenMS !== b.firstSeenMS) {
+        return a.firstSeenMS - b.firstSeenMS;
+      }
+
       return a.runnerID < b.runnerID ? -1 : a.runnerID > b.runnerID ? 1 : 0;
     });
 
@@ -245,17 +343,32 @@ export function buildTimeline(status, tests, nowMS) {
     for (const bar of lane.bars) {
       bar.xPct = ((bar.startMS - minMS) / spanMS) * 100;
       bar.wPct = Math.max(((bar.endMS - bar.startMS) / spanMS) * 100, 1.5);
-      if (bar.xPct + bar.wPct > 100) bar.wPct = Math.max(0.8, 100 - bar.xPct);
+      if (bar.xPct + bar.wPct > 100) {
+        bar.wPct = Math.max(0.8, 100 - bar.xPct);
+      }
     }
   }
+
   return { minMS, maxMS, spanMS, lanes };
 }
 
 function leaseStatus(c) {
-  if (c.failed > 0) return "failed";
-  if (c.error > 0) return "error";
-  if (c.expired > 0) return "expired";
-  if (c.leased > 0) return "leased";
+  if (c.failed > 0) {
+    return "failed";
+  }
+
+  if (c.error > 0) {
+    return "error";
+  }
+
+  if (c.expired > 0) {
+    return "expired";
+  }
+
+  if (c.leased > 0) {
+    return "leased";
+  }
+
   return c.passed > 0 ? "passed" : "skipped";
 }
 
@@ -267,18 +380,21 @@ export function pollStep(state, ev) {
   const s = { ...state };
   const now = ev.nowMS;
   const actions = [];
+
   const schedule = (delayMS) => {
     const earliest = s.lastPollMS !== null ? s.lastPollMS + BASE_POLL_MS : now;
     const target = Math.max(now + delayMS, earliest);
     s.nextAtMS = target;
     actions.push({ type: "schedule", atMS: target, delayMS: Math.max(0, target - now) });
   };
+
   const cancel = () => {
     if (s.nextAtMS !== null) {
       s.nextAtMS = null;
       actions.push({ type: "cancel" });
     }
   };
+
   const backOff = (code, retryAfterMS) => {
     const retryable = code === 0 || code === 429 || (code >= 500 && code < 600);
     if (!retryable || s.failures + 1 >= MAX_POLL_FAILURES) {
@@ -287,10 +403,13 @@ export function pollStep(state, ev) {
       cancel();
       return;
     }
+
     s.failures++;
     const exp = Math.min(BASE_POLL_MS * 2 ** s.failures, MAX_POLL_MS);
     const retryAfter = typeof retryAfterMS === "number" && retryAfterMS > 0 ? retryAfterMS : 0;
-    if (s.active && s.visible) schedule(Math.min(Math.max(exp, retryAfter), MAX_POLL_MS));
+    if (s.active && s.visible) {
+      schedule(Math.min(Math.max(exp, retryAfter), MAX_POLL_MS));
+    }
   };
 
   switch (ev.type) {
@@ -301,22 +420,28 @@ export function pollStep(state, ev) {
       s.stoppedReason = s.active ? null : "finished";
       s.lastPollMS = now;
       cancel();
-      if (s.active && s.visible) schedule(BASE_POLL_MS);
+      if (s.active && s.visible) {
+        schedule(BASE_POLL_MS);
+      }
       break;
+
     case "stop":
       s.active = false;
       s.inFlight = false;
       s.stoppedReason = ev.reason || "stopped";
       cancel();
       break;
+
     case "visibility":
       s.visible = Boolean(ev.visible);
-      if (!s.visible) cancel();
-      else if (s.active && s.verdict === "running" && !s.inFlight) {
+      if (!s.visible) {
+        cancel();
+      } else if (s.active && s.verdict === "running" && !s.inFlight) {
         const elapsed = s.lastPollMS !== null ? now - s.lastPollMS : BASE_POLL_MS;
         schedule(elapsed >= BASE_POLL_MS ? 0 : BASE_POLL_MS - elapsed);
       }
       break;
+
     case "tick":
       if (s.active && s.visible && s.verdict === "running" && !s.inFlight && s.nextAtMS !== null && now >= s.nextAtMS) {
         s.nextAtMS = null;
@@ -325,6 +450,7 @@ export function pollStep(state, ev) {
         actions.push({ type: "fetch" });
       }
       break;
+
     case "response_ok":
       s.inFlight = false;
       s.verdict = ev.verdict;
@@ -338,15 +464,19 @@ export function pollStep(state, ev) {
         s.stoppedReason = null;
         s.lastPollMS = now;
         cancel();
-        if (s.visible) schedule(BASE_POLL_MS);
+        if (s.visible) {
+          schedule(BASE_POLL_MS);
+        }
       } else if (s.active && s.visible) {
         schedule(BASE_POLL_MS);
       }
       break;
+
     case "response_error":
       s.inFlight = false;
       backOff(ev.httpStatus, ev.retryAfterMS);
       break;
+
     case "initial_error":
       // The first load failed, so the verdict is unknown. Poll as if the
       // build were running, so a temporary error retries with the same
@@ -359,5 +489,6 @@ export function pollStep(state, ev) {
       backOff(ev.httpStatus, ev.retryAfterMS);
       break;
   }
+
   return { state: s, actions };
 }

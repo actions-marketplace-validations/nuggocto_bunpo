@@ -287,42 +287,118 @@ func TestProtocolBlackBox(t *testing.T) {
 
 	t.Run("auth on every route before build lookup or body read", func(t *testing.T) {
 		buildID := uniqueBuildID("auth")
+		buildPath := "/api/v1/builds/" + buildID
 		routes := []struct {
-			name        string
-			method      string
-			path        string
-			noTokStatus int
-			wrongStatus int
-			readStatus  int // 0 means read token is allowed (checked separately)
+			name      string
+			method    string
+			path      string
+			writeOnly bool
 		}{
-			{"POST init", http.MethodPost, "/api/v1/builds/" + buildID + "/init", http.StatusUnauthorized, http.StatusUnauthorized, http.StatusForbidden},
-			{"POST lease", http.MethodPost, "/api/v1/builds/" + buildID + "/lease", http.StatusUnauthorized, http.StatusUnauthorized, http.StatusForbidden},
-			{"POST heartbeat", http.MethodPost, "/api/v1/builds/" + buildID + "/heartbeat", http.StatusUnauthorized, http.StatusUnauthorized, http.StatusForbidden},
-			{"POST report", http.MethodPost, "/api/v1/builds/" + buildID + "/report", http.StatusUnauthorized, http.StatusUnauthorized, http.StatusForbidden},
-			{"GET status", http.MethodGet, "/api/v1/builds/" + buildID, http.StatusUnauthorized, http.StatusUnauthorized, 0},
-			{"GET tests", http.MethodGet, "/api/v1/builds/" + buildID + "/tests", http.StatusUnauthorized, http.StatusUnauthorized, 0},
-			{"GET builds", http.MethodGet, "/api/v1/builds", http.StatusUnauthorized, http.StatusUnauthorized, 0},
+			{"POST init", http.MethodPost, buildPath + "/init", true},
+			{"POST lease", http.MethodPost, buildPath + "/lease", true},
+			{"POST heartbeat", http.MethodPost, buildPath + "/heartbeat", true},
+			{"POST report", http.MethodPost, buildPath + "/report", true},
+			{"GET status", http.MethodGet, buildPath, false},
+			{"GET tests", http.MethodGet, buildPath + "/tests", false},
+			{"GET builds", http.MethodGet, "/api/v1/builds", false},
 		}
 
 		for _, rt := range routes {
 			t.Run(rt.name, func(t *testing.T) {
 				resp, data := env.rawRequest(t, rt.method, rt.path, "", []byte("not-json"))
-				assertErrorBody(t, resp, data, rt.noTokStatus, queueapi.ErrCodeUnauthorized)
+				assertErrorBody(t, resp, data, http.StatusUnauthorized, queueapi.ErrCodeUnauthorized)
 
 				resp, data = env.rawRequest(t, rt.method, rt.path, "wrong-token-0123456789abcdef", []byte("not-json"))
-				assertErrorBody(t, resp, data, rt.wrongStatus, queueapi.ErrCodeUnauthorized)
+				assertErrorBody(t, resp, data, http.StatusUnauthorized, queueapi.ErrCodeUnauthorized)
 
-				if rt.readStatus != 0 {
+				if rt.writeOnly {
 					resp, data = env.rawRequest(t, rt.method, rt.path, env.readToken, []byte("not-json"))
-					assertErrorBody(t, resp, data, rt.readStatus, queueapi.ErrCodeForbidden)
+					assertErrorBody(t, resp, data, http.StatusForbidden, queueapi.ErrCodeForbidden)
 				}
 			})
 		}
 
 		t.Run("unknown build with valid read token returns 404", func(t *testing.T) {
-			resp, data := env.rawRequest(t, http.MethodGet, "/api/v1/builds/"+buildID, env.readToken, nil)
+			resp, data := env.rawRequest(t, http.MethodGet, buildPath, env.readToken, nil)
 			assertErrorBody(t, resp, data, http.StatusNotFound, queue.ErrCodeBuildNotFound)
 		})
+	})
+
+	t.Run("optional minimum batch duration", func(t *testing.T) {
+		cmd := queue.InitCommand{
+			BuildID:       uniqueBuildID("minimum"),
+			RunnerID:      "r",
+			Config:        defaultTestCfg,
+			Tests:         []string{"a"},
+			PredictionsMS: []*int64{nil},
+		}
+		req, err := queueapi.EncodeInit(cmd)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if bytes.Contains(req.Body, []byte("min_batch_duration_ms")) {
+			t.Fatalf("legacy request changed: %s", req.Body)
+		}
+
+		post := func(t *testing.T, value string) (*http.Response, []byte) {
+			t.Helper()
+
+			body := bytes.Replace(req.Body, []byte(`"config":{`), []byte(`"config":{"min_batch_duration_ms":`+value+", "), 1)
+			return env.rawRequest(t, http.MethodPost, req.Path, env.writeToken, body)
+		}
+
+		cases := []struct {
+			name        string
+			value       string
+			wantMessage string
+		}{
+			{"null", "null", ""},
+			{"fraction", "1.5", ""},
+			{"quoted integer", `"1"`, ""},
+			{"negative", "-1", "min_batch_duration_ms -1 is outside 0..86400000"},
+			{"above maximum", "86400001", "min_batch_duration_ms 86400001 is outside 0..86400000"},
+		}
+
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				resp, body := post(t, tc.value)
+				assertErrorBody(t, resp, body, http.StatusBadRequest, queue.ErrCodeInvalidRequest)
+
+				if tc.wantMessage != "" && !strings.Contains(string(body), tc.wantMessage) {
+					t.Fatalf("got %s, want %s", body, tc.wantMessage)
+				}
+			})
+		}
+
+		legacy, err := wc.Init(ctx, cmd)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		resp, body := post(t, "0")
+		explicit, err := queueapi.ParseInitResponse(resp.StatusCode, body)
+		if err != nil || explicit.Created || explicit.Digest != legacy.Digest {
+			t.Fatalf("explicit zero: %s, %v", body, err)
+		}
+
+		cmd.Config.MinBatchDurationMS = 86_400_000
+		cmd.Config.Machines++
+		_, err = wc.Init(ctx, cmd)
+		var apiErr *queueapi.APIError
+		if !errors.As(err, &apiErr) || apiErr.Code != queue.ErrCodeInitConflict ||
+			apiErr.Message != "min_batch_duration_ms differs: got 86400000, want 0" {
+			t.Fatalf("conflicting minimum: %v", err)
+		}
+
+		cmd.BuildID = uniqueBuildID("upper")
+		if _, err := wc.Init(ctx, cmd); err != nil {
+			t.Fatal(err)
+		}
+
+		status, err := rc.Status(ctx, cmd.BuildID)
+		if err != nil || status.Config != cmd.Config {
+			t.Fatalf("status config: %+v, %v", status.Config, err)
+		}
 	})
 
 	t.Run("strict JSON and limits at and past bounds", func(t *testing.T) {
@@ -681,11 +757,8 @@ func TestProtocolBlackBox(t *testing.T) {
 		var wg sync.WaitGroup
 		errCh := make(chan error, numRunners)
 
-		for r := range numRunners {
-			wg.Add(1)
-
-			go func(idx int) {
-				defer wg.Done()
+		for idx := range numRunners {
+			wg.Go(func() {
 				runnerID := fmt.Sprintf("conc-runner-%02d", idx)
 				mi := idx
 				if _, err := wc.Init(ctx, queue.InitCommand{
@@ -755,7 +828,7 @@ func TestProtocolBlackBox(t *testing.T) {
 						}
 					}
 				}
-			}(r)
+			})
 		}
 
 		wg.Wait()

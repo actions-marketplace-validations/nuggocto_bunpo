@@ -398,8 +398,14 @@ func DecideInit(s *State, nowMS int64, cmd InitCommand) ([]Event, InitResponse, 
 }
 
 func describeInitDiff(s *State, cmd InitCommand) string {
+	if s.Config.MinBatchDurationMS != cmd.Config.MinBatchDurationMS {
+		return fmt.Sprintf("min_batch_duration_ms differs: got %d, want %d",
+			cmd.Config.MinBatchDurationMS, s.Config.MinBatchDurationMS)
+	}
+
 	if s.Config != cmd.Config {
-		return fmt.Sprintf("config differs from initialized build (got machines=%d ttl=%d timeout=%d attempts=%d batch=%d, want machines=%d ttl=%d timeout=%d attempts=%d batch=%d)",
+		return fmt.Sprintf("config differs from initialized build (got machines=%d ttl=%d timeout=%d attempts=%d batch=%d, "+
+			"want machines=%d ttl=%d timeout=%d attempts=%d batch=%d)",
 			cmd.Config.Machines, cmd.Config.LeaseTTLMS, cmd.Config.BuildTimeoutMS, cmd.Config.MaxAttempts, cmd.Config.MaxBatch,
 			s.Config.Machines, s.Config.LeaseTTLMS, s.Config.BuildTimeoutMS, s.Config.MaxAttempts, s.Config.MaxBatch)
 	}
@@ -423,6 +429,22 @@ func describeInitDiff(s *State, cmd InitCommand) string {
 // lease with an extended DeadlineMS (and no new leased event); the caller
 // updates the in-memory deadline via State.ExtendLease.
 func DecideLease(s *State, nowMS int64, cmd LeaseCommand) ([]Event, LeaseResponse, error) {
+	return decideLease(s, nowMS, cmd, batchDuration)
+}
+
+type batchTarget func(cfg Config, guidedMS, firstMS int64) int64
+
+func batchDuration(cfg Config, guidedMS, firstMS int64) int64 {
+	if cfg.MinBatchDurationMS == 0 {
+		return guidedMS
+	}
+	// Retries run alone, so only first attempts can fill each machine's share.
+	machines := int64(cfg.Machines)
+	share := (firstMS + machines - 1) / machines
+	return max(guidedMS, min(cfg.MinBatchDurationMS, share))
+}
+
+func decideLease(s *State, nowMS int64, cmd LeaseCommand, target batchTarget) ([]Event, LeaseResponse, error) {
 	if !s.Initialized {
 		return nil, LeaseResponse{}, &Error{HTTPStatus: 404, Code: ErrCodeBuildNotFound, Message: "build not initialized"}
 	}
@@ -484,7 +506,7 @@ func DecideLease(s *State, nowMS int64, cmd LeaseCommand) ([]Event, LeaseRespons
 		return ov.events, LeaseResponse{Status: LeaseWait, RetryAfterMS: retryAfter}, nil
 	}
 
-	chosen := selectBatch(s, &ov)
+	chosen := selectBatch(s, &ov, target)
 	slices.Sort(chosen)
 
 	leaseID := int64(len(s.Leases) + 1)
@@ -542,8 +564,9 @@ func leaseResponseFromLease(s *State, lease *Lease, deadlineMS int64) LeaseRespo
 	}
 }
 
-func selectBatch(s *State, ov *expiryOverlay) []int {
+func selectBatch(s *State, ov *expiryOverlay, target batchTarget) []int {
 	maxBatch := s.Config.MaxBatch
+
 	// With a cap of one, pending time cannot affect the first choice.
 	// Expiry only adds retries, which follow all first attempts.
 	if maxBatch == 1 && s.FirstUnleased < len(s.DealOrder) {
@@ -555,7 +578,7 @@ func selectBatch(s *State, ov *expiryOverlay) []int {
 	// count every pending test.
 	firstPending := make([]int, 0, maxBatch)
 	firstRetry := -1
-	var remainingMS int64
+	var remainingMS, firstMS int64
 	totalPending := 0
 
 	for _, idx := range s.DealOrder {
@@ -567,6 +590,7 @@ func selectBatch(s *State, ov *expiryOverlay) []int {
 		remainingMS += s.Tests[idx].EffectiveMS
 
 		if s.Tests[idx].Generation == 0 {
+			firstMS += s.Tests[idx].EffectiveMS
 			if len(firstPending) < maxBatch {
 				firstPending = append(firstPending, idx)
 			}
@@ -588,7 +612,9 @@ func selectBatch(s *State, ov *expiryOverlay) []int {
 		return firstPending[:targetCount]
 	}
 
-	targetMS := (remainingMS + denom - 1) / denom
+	guidedMS := (remainingMS + denom - 1) / denom
+	targetMS := target(s.Config, guidedMS, firstMS)
+
 	var batch []int
 	var batchMS int64
 	for _, idx := range firstPending {
@@ -628,10 +654,7 @@ func computeWaitMS(s *State, ov *expiryOverlay, now int64) int64 {
 		found = true
 	}
 
-	maxWait := min(s.Config.LeaseTTLMS/2, MaxWaitMS)
-	if maxWait < 1 {
-		maxWait = 1
-	}
+	maxWait := max(1, min(s.Config.LeaseTTLMS/2, MaxWaitMS))
 
 	minWait := min(MinWaitMS, maxWait)
 	if !found {
@@ -716,7 +739,8 @@ func DecideReport(s *State, nowMS int64, cmd ReportCommand) ([]Event, ReportResp
 	}
 
 	if len(cmd.Results) != len(lease.Attempts) {
-		return nil, ReportResponse{}, errInvalid("report has %d results, lease %d has %d attempts", len(cmd.Results), cmd.LeaseID, len(lease.Attempts))
+		return nil, ReportResponse{}, errInvalid("report has %d results, lease %d has %d attempts",
+			len(cmd.Results), cmd.LeaseID, len(lease.Attempts))
 	}
 
 	// Step 1: validate every result and align to lease attempt order (all-or-nothing).
@@ -751,7 +775,8 @@ func DecideReport(s *State, nowMS int64, cmd ReportCommand) ([]Event, ReportResp
 	for i, want := range lease.Attempts {
 		got, ok := byIndex[want.TestIndex]
 		if !ok || got.Generation != want.Generation {
-			return nil, ReportResponse{}, errInvalid("report must contain attempt %s of lease %d", FormatAttemptID(want.TestIndex, want.Generation), cmd.LeaseID)
+			return nil, ReportResponse{}, errInvalid("report must contain attempt %s of lease %d",
+				FormatAttemptID(want.TestIndex, want.Generation), cmd.LeaseID)
 		}
 
 		ordered[i] = got

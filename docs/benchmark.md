@@ -102,3 +102,34 @@ digest, stdout write, and atomic manifest write):
 - **`v0.0.7` full CLI (same machine):** 0.213 to 0.285 s.
 
 All runs are well under the 1-second budget.
+
+## Estimating machine counts
+
+One operation computes every row from one machine through the stated
+maximum. It includes median lookup and fill, sorting, scheduling and
+selection. Inventory parsing, timing file decoding and printing happen
+outside the measurement. The seeded fixture gives nine tests in ten one
+sample each, uniformly distributed from 0 to 599,999 ms.
+
+```sh
+go test ./internal/split -run '^$' -bench 'Benchmark(Estimate|Split)' -benchmem -count 3 -benchtime 300ms
+```
+
+Measured on 2026-12-17 with Go 1.27.5, linux/amd64, Intel Core Ultra 9
+288V and GOMAXPROCS 8. Times show the median and range of three runs.
+Bytes count allocations per sweep, excluding the fixture.
+
+| Tests | Maximum machines | Median | Range | Bytes per sweep |
+| ---: | ---: | ---: | ---: | ---: |
+| 100 | 8 | 8.00 µs | 7.44–9.28 µs | 4,392 |
+| 10,000 | 32 | 7.28 ms | 7.23–7.83 ms | 335,352 |
+| 50,000 | 64 | 81.68 ms | 81.04–82.46 ms | 1,634,296 |
+| 200,000 | 256 | 1.88 s | 1.85–1.93 s | 7,142,392 |
+
+The existing split benchmarks include inventory construction and one
+256-machine plan for 50,000 tests. With history, the median fell from
+50.76 ms (46.87–56.17 ms at `856ae61`) to 31.11 ms (27.18–31.63 ms)
+with the shared equal-speed heap. The heap added about 2 KiB per plan.
+Without history the splitter still uses round robin. Its median moved
+from 15.27 ms (14.92–15.86 ms) to 16.56 ms (16.34–17.27 ms). These
+short local runs give a sense of scale, not a CI time limit.

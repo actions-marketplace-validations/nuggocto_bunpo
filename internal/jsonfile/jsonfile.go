@@ -37,7 +37,9 @@ func DecodeRange(kind string, data []byte, maxBytes int, minVersion, maxVersion 
 		var header struct {
 			Version int64 `json:"version"`
 		}
-		if hdrErr := json.Unmarshal(data, &header); hdrErr == nil && (header.Version < minVersion || header.Version > maxVersion) {
+
+		hdrErr := json.Unmarshal(data, &header)
+		if hdrErr == nil && (header.Version < minVersion || header.Version > maxVersion) {
 			return unsupportedVersionError(kind, header.Version, minVersion, maxVersion)
 		}
 

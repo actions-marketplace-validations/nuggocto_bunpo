@@ -62,6 +62,8 @@ type queueSummaryData struct {
 	Verdict       queue.Verdict
 	RunnerCount   int
 	Counts        queue.Counts
+	Efficiency    *queuerunner.Efficiency
+	HasReport     bool
 	TotalFlaky    int
 	Flaky         []queueFlakyRow
 	TotalProblems int
@@ -185,6 +187,8 @@ func buildQueueSummary(res queuerunner.StatusResult, top int) queueSummaryData {
 		RunnerCount:   st.RunnerCount,
 		Counts:        st.Counts,
 		TotalFlaky:    len(res.Flaky),
+		Efficiency:    res.Efficiency,
+		HasReport:     res.HasReport,
 		TotalProblems: st.ProblemCount,
 	}
 
@@ -337,6 +341,37 @@ func writeSlowestMarkdownTable(b *strings.Builder, data timingSummaryData) {
 	}
 }
 
+func queueEfficiencyLines(e *queuerunner.Efficiency) []string {
+	if e == nil {
+		return nil
+	}
+
+	lines := []string{
+		fmt.Sprintf("batches: %d total (%d first-attempt, %d retry), %d reported, %d expired",
+			e.Batches, e.FirstBatches, e.RetryBatches, e.ReportedBatches, e.ExpiredBatches),
+		fmt.Sprintf("tests retried: %d, extra attempts: %d, recovered: %d", e.RetriedTests, e.RetryAttempts, e.RecoveredTests),
+		fmt.Sprintf("tests per batch: median %g, max %d", e.MedianBatchSize, e.LargestBatchSize),
+	}
+
+	if e.HasDurations {
+		lines = append(lines, fmt.Sprintf("reported lease duration: median %s, longest %s",
+			formatMS(e.MedianLeaseMS), formatMS(e.LongestLeaseMS)))
+	}
+
+	return lines
+}
+
+func queueEfficiencyWarning(e *queuerunner.Efficiency) string {
+	switch {
+	case e == nil:
+		return "queue efficiency unavailable because attempt records are incomplete or inconsistent"
+	case !e.HasDurations:
+		return "reported lease durations unavailable because lease timestamps are inconsistent"
+	default:
+		return ""
+	}
+}
+
 func renderQueueStepSummary(data queueSummaryData) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "### Bunpō queue — build %s (%s)\n\n", mdCode(data.BuildID), data.Verdict)
@@ -349,6 +384,18 @@ func renderQueueStepSummary(data queueSummaryData) string {
 		fmt.Fprintf(&b, " (%d flaky, passed on retry)", data.TotalFlaky)
 	}
 	b.WriteString(".\n")
+
+	if data.HasReport {
+		b.WriteString("\n#### Queue efficiency\n\n")
+		for _, line := range queueEfficiencyLines(data.Efficiency) {
+			fmt.Fprintf(&b, "- %s\n", line)
+		}
+		if warning := queueEfficiencyWarning(data.Efficiency); warning != "" {
+			fmt.Fprintf(&b, "- Warning: %s\n", warning)
+		}
+	} else {
+		b.WriteString("\nQueue efficiency unavailable for this build.\n")
+	}
 
 	if len(data.Flaky) > 0 {
 		fmt.Fprintf(&b, "\n#### Flaky tests (passed on retry, %d)\n\n", data.TotalFlaky)
@@ -440,9 +487,7 @@ func mdCode(s string) string {
 	for i := range len(s) {
 		if s[i] == '`' {
 			cur++
-			if cur > maxTicks {
-				maxTicks = cur
-			}
+			maxTicks = max(maxTicks, cur)
 		} else {
 			cur = 0
 		}
