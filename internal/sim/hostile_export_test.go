@@ -247,6 +247,8 @@ func generateHostileSeed(t *testing.T, seed int64, variant int) exportedSeed {
 		{now, mkInit(func(c *queue.InitCommand) { c.Config.MaxAttempts = queue.MaxAttemptsLimit + 1 })},
 		{now, mkInit(func(c *queue.InitCommand) { c.Config.MaxBatch = 0 })},
 		{now, mkInit(func(c *queue.InitCommand) { c.Config.MaxBatch = queue.MaxBatchLimit + 1 })},
+		{now, mkInit(func(c *queue.InitCommand) { c.Config.MinBatchDurationMS = -1 })},
+		{now, mkInit(func(c *queue.InitCommand) { c.Config.MinBatchDurationMS = queue.MaxMinBatchDurationMS + 1 })},
 
 		{now, mkInit(func(c *queue.InitCommand) {
 			c.Tests = []string{}
@@ -323,6 +325,9 @@ func generateHostileSeed(t *testing.T, seed int64, variant int) exportedSeed {
 	}
 
 	initCfg := goodCfg
+	if variant%2 == 1 {
+		initCfg.MinBatchDurationMS = 10_000
+	}
 	if variant%5 == 1 {
 		// Finish cleanly with skipped tests (no conflicts, no failures) to cover counts.skipped++ and a passed verdict.
 		initCfg.MaxBatch = 6
@@ -650,6 +655,9 @@ func generateHostileSeed(t *testing.T, seed int64, variant int) exportedSeed {
 	if variant%5 == 0 {
 		badCfg := initCfg
 		badCfg.MaxBatch = 1
+		if variant%2 == 1 {
+			badCfg.MinBatchDurationMS = 0
+		}
 		h.initCmd(now+100, queue.InitCommand{BuildID: bid, RunnerID: "conf-cfg", Config: badCfg, Tests: tests, PredictionsMS: preds})
 		// Duplicate conflict -> 0 events.
 		h.initCmd(now+101, queue.InitCommand{BuildID: bid, RunnerID: "conf-cfg", Config: badCfg, Tests: tests, PredictionsMS: preds})

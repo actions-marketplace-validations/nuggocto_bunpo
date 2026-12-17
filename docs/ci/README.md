@@ -1,5 +1,7 @@
 # Bunpō on CI platforms
 
+See [CI cost and dynamic matrices](../ci-cost.md) to choose a shard count.
+
 Bunpō is a standalone binary with no GitHub Actions dependency. Every runner
 guide in [docs/guides/](../guides/) shows a complete GitHub Actions workflow.
 The guides here show how to wire up parallel jobs, `.bunpo/` artifacts,

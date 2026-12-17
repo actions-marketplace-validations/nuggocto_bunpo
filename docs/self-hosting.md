@@ -7,6 +7,23 @@ Bunpō's live queue runs on either of two servers speaking the same HTTP JSON pr
 
 If your CI machines are identical and start together, static splitting (`bunpo split` / `verify`) needs no server and avoids extra runner startups.
 
+## Upgrading the queue
+
+Before enabling `--min-batch-duration`, upgrade the queue server first
+(redeploy the Cloudflare Worker or replace `bunpo-server`), then upgrade
+every participating CLI, including the status job. Start a new build with
+the same duration on every worker. Leave the flag off the status job.
+
+Keep the upgraded server while it retains any build with a positive minimum,
+even a finished build. Before downgrading, disable the flag for new builds
+and wait for those earlier builds to expire from storage. Back up the data
+directory before replacing a standalone server.
+
+On startup, `bunpo-server` v1.0.3 deletes a positive-minimum build log if
+it contains only the initialization record. It marks longer logs for those
+builds as damaged and leaves the files in place. The v1.0.3 Worker refuses
+to load those builds until you redeploy a compatible version.
+
 ## 1. Generate bearer tokens
 
 Both servers require two distinct tokens, each at least 16 bytes long:

@@ -1,6 +1,7 @@
 package split_test
 
 import (
+	"cmp"
 	"fmt"
 	"math/bits"
 	"math/rand/v2"
@@ -73,6 +74,8 @@ func TestSplitProperties(t *testing.T) {
 			}
 		}
 
+		checkV1Assignments(t, seed, p, duration)
+
 		assigned := make(map[string]int)
 		for m, shard := range p.Shards {
 			if !slices.IsSorted(shard) {
@@ -111,6 +114,32 @@ func TestSplitProperties(t *testing.T) {
 		if again := splitSeed(t, seed, shuffled, durations, machines); !reflect.DeepEqual(p, again) {
 			t.Fatalf("seed %d: shuffling the input changed the plan", seed)
 		}
+	}
+}
+
+// The v1 digest covers the inputs. Machines running different versions must
+// still agree on every assignment, including ties and zero-duration tests.
+func checkV1Assignments(t *testing.T, seed uint64, p split.Plan, duration map[string]int64) {
+	t.Helper()
+	order := slices.Clone(p.Tests)
+	slices.SortStableFunc(order, func(a, b string) int {
+		return cmp.Compare(duration[b], duration[a])
+	})
+
+	loads := make([]int64, p.Machines)
+	counts := make([]int, p.Machines)
+	for _, id := range order {
+		best := 0
+		for i := 1; i < p.Machines; i++ {
+			if loads[i] < loads[best] || (loads[i] == loads[best] && counts[i] < counts[best]) {
+				best = i
+			}
+		}
+		if !slices.Contains(p.Shards[best], id) {
+			t.Fatalf("seed %d: v1 assigns %q to machine %d, got shards %q", seed, id, best, p.Shards)
+		}
+		loads[best] += duration[id]
+		counts[best]++
 	}
 }
 

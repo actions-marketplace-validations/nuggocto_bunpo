@@ -86,11 +86,22 @@ func ValidateTokens(writeToken, readToken string) error {
 // --- Request wire types (pointer fields enforce required-member presence) ---
 
 type configWire struct {
-	Machines       *int   `json:"machines"`
-	LeaseTTLMS     *int64 `json:"lease_ttl_ms"`
-	BuildTimeoutMS *int64 `json:"build_timeout_ms"`
-	MaxAttempts    *int   `json:"max_attempts"`
-	MaxBatch       *int   `json:"max_batch"`
+	Machines           *int         `json:"machines"`
+	LeaseTTLMS         *int64       `json:"lease_ttl_ms"`
+	BuildTimeoutMS     *int64       `json:"build_timeout_ms"`
+	MaxAttempts        *int         `json:"max_attempts"`
+	MaxBatch           *int         `json:"max_batch"`
+	MinBatchDurationMS nonNullInt64 `json:"min_batch_duration_ms"`
+}
+
+// An absent member defaults to zero. JSON null must not silently disable it.
+type nonNullInt64 int64
+
+func (v *nonNullInt64) UnmarshalJSONFrom(dec *jsontext.Decoder) error {
+	if dec.PeekKind() == 'n' {
+		return errors.New("expected an integer")
+	}
+	return json.UnmarshalDecode(dec, (*int64)(v))
 }
 
 type predictionsWire []*int64

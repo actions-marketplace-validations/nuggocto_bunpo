@@ -254,6 +254,35 @@ func TestMergeStepSummaryAndStderr(t *testing.T) {
 }
 
 func TestQueueStatusStepSummaryAndFlaky(t *testing.T) {
+	t.Run("running build skips pagination and has no retry counts", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path != "/api/v1/builds/running" {
+				t.Errorf("unexpected request %s", r.URL)
+				http.NotFound(w, r)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"version":1,"build_id":"running","verdict":"running","counts":{"total":1,"pending":1}}`))
+		}))
+		t.Cleanup(srv.Close)
+		dir := t.TempDir()
+		path := filepath.Join(dir, "summary.md")
+		code, _, stderr := bunpoEnv(t, map[string]string{
+			"BUNPO_QUEUE_READ_TOKEN": e2eReadTok,
+			"GITHUB_STEP_SUMMARY":    path,
+		}, "", "--queue", srv.URL, "--build", "running", "--status", "--dir", dir)
+		if code != 1 {
+			t.Fatalf("running build exit %d, want 1: %s", code, stderr)
+		}
+		for _, output := range []string{stderr, string(readBytes(t, path))} {
+			assertContains(t, output, "efficiency unavailable")
+			assertNotContains(t, output, "tests retried:", "batches:")
+		}
+		if _, err := os.Stat(filepath.Join(dir, "report-0.json")); !os.IsNotExist(err) {
+			t.Fatalf("expected no report, stat returned %v", err)
+		}
+	})
+
 	t.Run("real queue server: error then passed is flaky; expired then passed is not", func(t *testing.T) {
 		// A fake clock makes lease expiry deterministic: the test advances it
 		// instead of sleeping, so slow CI machines cannot expire a lease early.
@@ -309,6 +338,7 @@ func TestQueueStatusStepSummaryAndFlaky(t *testing.T) {
 					Outcome: queue.OutcomeError,
 				}
 			}
+			nowMS.Add(10)
 			if _, err := wc.Report(ctx, "b-flaky-1", queue.ReportCommand{
 				RunnerID: "r0", LeaseID: lease.LeaseID, Results: []queue.ReportResult{res},
 			}); err != nil {
@@ -328,6 +358,11 @@ func TestQueueStatusStepSummaryAndFlaky(t *testing.T) {
 		assertNotContains(t, stderr, "expired_only.py")
 
 		got := string(readBytes(t, summaryPath))
+		for _, output := range []string{stderr, got} {
+			assertContains(t, output, "batches: 5 total (3 first-attempt, 2 retry), 4 reported, 1 expired",
+				"tests retried: 2, extra attempts: 2, recovered: 2",
+				"tests per batch: median 1, max 1", "reported lease duration: median 10ms, longest 10ms")
+		}
 		flakySection, slowestSection, ok := strings.Cut(got, "#### Slowest files")
 		if !ok {
 			t.Fatalf("summary missing Slowest files section:\n%s", got)
@@ -387,6 +422,12 @@ func TestQueueStatusStepSummaryAndFlaky(t *testing.T) {
 		got := string(readBytes(t, summaryPath))
 		assertContains(t, got, "| `tests/f0.py` | 2 | failed → passed (3s) |")
 		assertNotContains(t, got, "tests/exp.py")
+		// The same lease is reported for some tests and expired for another.
+		for _, output := range []string{stderr, got} {
+			assertContains(t, output, "queue efficiency unavailable")
+			assertNotContains(t, output, "tests retried:", "reported lease duration:")
+		}
+		assertContains(t, stderr, "wrote report-0.json")
 	})
 
 	t.Run("failed build writes problems and slowest to step summary and exits 1", func(t *testing.T) {

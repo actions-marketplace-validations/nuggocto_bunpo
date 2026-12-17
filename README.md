@@ -84,6 +84,20 @@ pytest suite, four machines finished in 2m 08s instead of 4m 15s with a count
 split (2m 13s on a second run). That was the best of seven suites; some gained
 nothing. [docs/trials/](docs/trials/) has the measured runs.
 
+## How many machines?
+
+Restore `.bunpo/timings.json` and give `bunpo estimate` the same list you feed
+to `split`. For example, to find the fewest machines that can finish in five
+minutes with 30 seconds of setup on each machine, run
+
+```sh
+find tests -name 'test_*.py' | bunpo estimate --setup 30s --target 5m
+```
+
+Compare the predicted finish time with total runner time. Once the longest
+test runs alone, extra machines can add setup time without saving a second.
+See [CI cost](docs/ci-cost.md) for how to build a dynamic matrix.
+
 ## Live queue
 
 `bunpo --queue` pulls batches of test files from a self-hosted queue server as
@@ -99,6 +113,11 @@ without repository secrets), stick with `bunpo split` and `bunpo verify` (add
 ARM64). Dynamic batching starts the test runner once per batch instead of once
 per machine. Use `--queue` when runner speeds drift unpredictably, machines
 start minutes apart behind CI queues, or spot runners can be killed mid-run.
+
+After a resolved build, `bunpo --queue URL --build ID --status` shows how
+many batches ran, how long they took and how many tests recovered on retry.
+If repeated startup dominates, [try `--min-batch-duration`](docs/ci-cost.md#reduce-queue-startups)
+and compare runner time against the default.
 
 See [docs/cli.md](docs/cli.md), [docs/self-hosting.md](docs/self-hosting.md),
 and [docs/queue-protocol.md](docs/queue-protocol.md) for setup and limits.

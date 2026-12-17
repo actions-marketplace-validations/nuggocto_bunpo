@@ -2,6 +2,7 @@ import { env, exports } from "cloudflare:workers";
 import { evictDurableObject, listDurableObjectIds, runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
 import { describe, expect, it, vi } from "vitest";
 import { BuildDO, INDEX_RETRY_INTERVAL_MS, MAX_INDEX_ALARM_RETRIES, RETENTION_MS } from "../src/build-do.ts";
+import { applyEvent, newState } from "../src/core/index.ts";
 import { INDEX_NAME, MAX_INDEX_BUILDS } from "../src/index-core.ts";
 import workerEntry from "../src/index.ts";
 
@@ -215,6 +216,66 @@ describe("Cloudflare Worker auth, config, streaming bounds, and Durable Object l
     const r = await req("POST", "/api/v1/builds/stream-bound/lease", WRITE_TOKEN, stream);
     expect(r.status).toBe(413);
     expect((r.json["error"] as { code: string }).code).toBe("payload_too_large");
+  });
+
+  it("rejects malformed batch minima and treats explicit zero as legacy init", async () => {
+    const path = "/api/v1/builds/minimum-wire/init";
+    const body = JSON.parse(makeInitBody());
+    for (const value of [null, "1", 1.5, false, -1, 86_400_001]) {
+      body.config.min_batch_duration_ms = value;
+      const result = await req("POST", path, WRITE_TOKEN, JSON.stringify(body));
+      expect(result.status, JSON.stringify(value)).toBe(400);
+      if (value === -1 || value === 86_400_001) {
+        expect(result.json["error"]).toMatchObject({
+          message: `min_batch_duration_ms ${value} is outside 0..86400000`,
+        });
+      }
+    }
+
+    body.config.min_batch_duration_ms = 0;
+    const zero = await req("POST", path, WRITE_TOKEN, JSON.stringify(body));
+    expect(zero.json["created"]).toBe(true);
+    const status = await req("GET", "/api/v1/builds/minimum-wire", READ_TOKEN);
+    expect(status.json["config"]).not.toHaveProperty("min_batch_duration_ms");
+    const legacy = await req("POST", path, WRITE_TOKEN, makeInitBody());
+    expect(legacy.json).toMatchObject({ created: false, digest: zero.json["digest"] });
+  });
+
+  it("restores the minimum after eviction and caps it at a share of pending first attempts", async () => {
+    const bid = "minimum-eviction";
+    const path = `/api/v1/builds/${bid}`;
+    const stub = env.BUILD_DO.get(env.BUILD_DO.idFromName(bid));
+    const body = JSON.parse(makeInitBody());
+    body.config.max_batch = 6;
+    body.config.min_batch_duration_ms = 86_400_000;
+    body.tests = ["a", "b", "c", "d", "e", "f"];
+    body.predictions_ms = [100, 100, 100, 100, 100, 100];
+    const init = await req("POST", path + "/init", WRITE_TOKEN, JSON.stringify(body));
+    expect(init.status).toBe(200);
+
+    // Older Workers pass the stored header directly to the core during replay.
+    const header = await runInDurableObject(stub, async (_inst, state) => {
+      const row = state.storage.sql.exec<{ payload: string }>(
+        "SELECT payload FROM event_log ORDER BY seq LIMIT 1",
+      ).one();
+      return JSON.parse(row.payload)[0];
+    });
+    expect(() => applyEvent(newState(), header, { trustedInit: true })).toThrow("unknown event type");
+    await evictDurableObject(stub);
+
+    const lease = await req(
+      "POST",
+      path + "/lease",
+      WRITE_TOKEN,
+      JSON.stringify({ version: 1, runner_id: "runner-a", machine_index: 0, request_id: "first" }),
+    );
+    expect(lease.json["attempts"]).toHaveLength(3);
+
+    const conflict = await req("POST", path + "/init", WRITE_TOKEN, makeInitBody());
+    expect(conflict.status).toBe(409);
+    expect(conflict.json["error"]).toMatchObject({
+      message: "min_batch_duration_ms differs: got 0, want 86400000",
+    });
   });
 
   it("survives eviction at mid-build and eviction between every request of a full build", async () => {

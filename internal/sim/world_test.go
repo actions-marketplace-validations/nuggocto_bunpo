@@ -788,6 +788,9 @@ func newSimWorld(seed int64, override *faultProfile) (*simWorld, error) {
 		tests: tests,
 		preds: preds,
 	}
+	if override == nil && seed%2 == 0 {
+		w.cfg.MinBatchDurationMS = 10_000
+	}
 	if faults.shortDeadline {
 		w.faultEndMS = w.nowMS + buildTimeout + ttlMS
 	}

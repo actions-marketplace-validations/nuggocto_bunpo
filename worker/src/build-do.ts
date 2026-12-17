@@ -45,6 +45,10 @@ export interface DoHttpReply {
   body: string;
 }
 
+// Older Workers trust stored digests and would silently ignore a new config
+// field. They reject unknown event types before granting any leases.
+type StoredEvent = QueueEvent | (Omit<QueueEvent, "type"> & { type: "initialized_with_minimum" });
+
 interface CatalogChunkPayload {
   tests: string[];
   predictions_ms: (number | null)[];
@@ -183,9 +187,18 @@ export class BuildDO extends DurableObject<Env> {
 
     for (let i = 0; i < evRows.length; i++) {
       const row = evRows[i]!;
-      const events = JSON.parse(row.payload) as QueueEvent[];
+      const events = JSON.parse(row.payload) as StoredEvent[];
       for (let j = 0; j < events.length; j++) {
-        const ev = events[j]!;
+        const stored = events[j]!;
+        let ev: QueueEvent;
+        if (stored.type === "initialized_with_minimum") {
+          if (!stored.initialized?.config.min_batch_duration_ms) {
+            throw new Error("stored initialization missing min_batch_duration_ms");
+          }
+          ev = { ...stored, type: "initialized" };
+        } else {
+          ev = stored;
+        }
         if (ev.type === "initialized" && ev.initialized) {
           ev.initialized.tests = tests;
           ev.initialized.predictions_ms = predictions;
@@ -419,9 +432,9 @@ export class BuildDO extends DurableObject<Env> {
             chunkIdx++;
           }
 
-          const headerRecord: QueueEvent[] = [
+          const headerRecord: StoredEvent[] = [
             {
-              type: "initialized",
+              type: init.config.min_batch_duration_ms ? "initialized_with_minimum" : "initialized",
               at_ms: first.at_ms,
               initialized: {
                 build_id: init.build_id,

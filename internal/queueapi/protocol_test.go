@@ -325,6 +325,55 @@ func TestProtocolBlackBox(t *testing.T) {
 		})
 	})
 
+	t.Run("optional minimum batch duration", func(t *testing.T) {
+		cmd := queue.InitCommand{BuildID: uniqueBuildID("minimum"), RunnerID: "r", Config: defaultTestCfg, Tests: []string{"a"}, PredictionsMS: []*int64{nil}}
+		req, err := queueapi.EncodeInit(cmd)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if bytes.Contains(req.Body, []byte("min_batch_duration_ms")) {
+			t.Fatalf("legacy request changed: %s", req.Body)
+		}
+		post := func(value string) (*http.Response, []byte) {
+			body := bytes.Replace(req.Body, []byte(`"config":{`), []byte(`"config":{"min_batch_duration_ms":`+value+", "), 1)
+			return env.rawRequest(t, http.MethodPost, req.Path, env.writeToken, body)
+		}
+		for _, value := range []string{"null", "1.5", `"1"`, "-1", "86400001"} {
+			resp, body := post(value)
+			assertErrorBody(t, resp, body, 400, queue.ErrCodeInvalidRequest)
+			if value == "-1" || value == "86400001" {
+				want := "min_batch_duration_ms " + value + " is outside 0..86400000"
+				if !strings.Contains(string(body), want) {
+					t.Fatalf("got %s, want %s", body, want)
+				}
+			}
+		}
+		legacy, err := wc.Init(ctx, cmd)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp, body := post("0")
+		explicit, err := queueapi.ParseInitResponse(resp.StatusCode, body)
+		if err != nil || explicit.Created || explicit.Digest != legacy.Digest {
+			t.Fatalf("explicit zero: %s, %v", body, err)
+		}
+		cmd.Config.MinBatchDurationMS = 86_400_000
+		cmd.Config.Machines++
+		_, err = wc.Init(ctx, cmd)
+		var apiErr *queueapi.APIError
+		if !errors.As(err, &apiErr) || apiErr.Code != queue.ErrCodeInitConflict || apiErr.Message != "min_batch_duration_ms differs: got 86400000, want 0" {
+			t.Fatalf("conflicting minimum: %v", err)
+		}
+		cmd.BuildID = uniqueBuildID("upper")
+		if _, err := wc.Init(ctx, cmd); err != nil {
+			t.Fatal(err)
+		}
+		status, err := rc.Status(ctx, cmd.BuildID)
+		if err != nil || status.Config != cmd.Config {
+			t.Fatalf("status config: %+v, %v", status.Config, err)
+		}
+	})
+
 	t.Run("strict JSON and limits at and past bounds", func(t *testing.T) {
 		bid := uniqueBuildID("strict")
 		cases := []struct {

@@ -1116,6 +1116,26 @@ func TestExitCodes(t *testing.T) {
 		},
 
 		{
+			"queue minimum -1ms", suite,
+			[]string{"--queue", "http://127.0.0.1:8080", "--build", "b1", "--total", "1", "--report", "r.xml", "--min-batch-duration", "-1ms", "--", "true"},
+			queueEnv, 2,
+		},
+		{
+			"queue minimum 1.5ms", suite,
+			[]string{"--queue", "http://127.0.0.1:8080", "--build", "b1", "--total", "1", "--report", "r.xml", "--min-batch-duration", "1.5ms", "--", "true"},
+			queueEnv, 2,
+		},
+		{
+			"queue minimum 24h1ms", suite,
+			[]string{"--queue", "http://127.0.0.1:8080", "--build", "b1", "--total", "1", "--report", "r.xml", "--min-batch-duration", "24h1ms", "--", "true"},
+			queueEnv, 2,
+		},
+		{
+			"queue minimum with status", "",
+			[]string{"--queue", "http://127.0.0.1:8080", "--build", "b1", "--status", "--min-batch-duration", "0"},
+			queueEnv, 2,
+		},
+		{
 			"queue lease-ttl 0", suite,
 			[]string{"--queue", "http://127.0.0.1:8080", "--build", "b1", "--total", "1", "--report", "r.xml", "--lease-ttl", "0s", "--", "true"},
 			queueEnv, 2,

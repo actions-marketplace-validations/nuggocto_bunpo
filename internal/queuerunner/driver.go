@@ -53,13 +53,14 @@ type StatusConfig struct {
 	Entropy Entropy
 }
 
-// StatusResult holds the fetched status, optional RunReport, and flaky tests
+// StatusResult holds the fetched status, optional RunReport, and attempt statistics
 // from RunStatus.
 type StatusResult struct {
-	Status    queueapi.StatusResponse
-	Report    manifest.RunReport
-	Flaky     []FlakyTest
-	HasReport bool
+	Status     queueapi.StatusResponse
+	Report     manifest.RunReport
+	Flaky      []FlakyTest
+	Efficiency *Efficiency
+	HasReport  bool
 }
 
 // Run executes the live-queue worker loop by driving Machine over real HTTP,
@@ -164,6 +165,7 @@ func RunStatus(ctx context.Context, cfg StatusConfig) (StatusResult, error) {
 	if done.HasReport && done.Report != nil {
 		res.Report = *done.Report
 		res.Flaky = done.Flaky
+		res.Efficiency = done.Efficiency
 		res.HasReport = true
 	}
 

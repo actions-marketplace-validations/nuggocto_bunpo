@@ -229,6 +229,7 @@ const CONFIG_KEYS: ReadonlySet<string> = new Set([
   "build_timeout_ms",
   "max_attempts",
   "max_batch",
+  "min_batch_duration_ms",
 ]);
 const LEASE_KEYS: ReadonlySet<string> = new Set(["version", "runner_id", "machine_index", "request_id"]);
 const HEARTBEAT_KEYS: ReadonlySet<string> = new Set(["version", "runner_id", "lease_id"]);
@@ -310,6 +311,11 @@ export function parseInitBody(buildID: string, raw: string): ParseResult<InitCom
     max_attempts: maxAttempts.value,
     max_batch: maxBatch.value,
   };
+  if (Object.hasOwn(rawCfg, "min_batch_duration_ms")) {
+    const minimum = requireInt(rawCfg, "min_batch_duration_ms");
+    if (!minimum.ok) return minimum;
+    config.min_batch_duration_ms = minimum.value;
+  }
 
   return {
     ok: true,

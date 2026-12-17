@@ -729,8 +729,8 @@ func TestStatusMachineLateConflictOnFailedBuildSuppressesReport(t *testing.T) {
 			BuildID: "failed-late-conflict",
 			Verdict: queue.VerdictFailed,
 			Tests: []queue.TestView{
-				{TestIndex: 0, Test: "tests/a.py", State: queue.StatusPassed, Timed: true, DurationMS: 100},
-				{TestIndex: 1, Test: "tests/b.py", State: queue.StatusFailed},
+				completedTest(0, "tests/a.py", queue.StatusPassed, attempt(1, 1, 10, queue.AttemptPassed)),
+				completedTest(1, "tests/b.py", queue.StatusFailed, attempt(1, 1, 10, queue.AttemptFailed)),
 			},
 		}},
 	})
@@ -761,8 +761,8 @@ func TestStatusMachineLateConflictOnFailedBuildSuppressesReport(t *testing.T) {
 	if done.Verdict != queue.VerdictFailed {
 		t.Fatalf("verdict = %q; want failed", done.Verdict)
 	}
-	if done.HasReport || done.Report != nil {
-		t.Fatalf("expected HasReport=false after late conflict on failed build")
+	if done.HasReport || done.Report != nil || done.Efficiency != nil {
+		t.Fatalf("expected no report or efficiency metrics after late conflict on failed build")
 	}
 	if done.Status == nil || len(done.Status.Conflicts) != 1 {
 		t.Fatalf("expected fresh status with 1 conflict, got %+v", done.Status)

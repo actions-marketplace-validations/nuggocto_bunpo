@@ -1,0 +1,40 @@
+{
+  "name": "minimum-zero-ms-fallback",
+  "description": "A positive minimum leaves count-based batching in effect when all predictions are zero.",
+  "min_lease_ttl_ms": 1000,
+  "steps": [
+    {
+      "now_ms": 1000,
+      "command": {
+        "type": "init",
+        "build_id": "build-22",
+        "runner_id": "r1",
+        "machine_index": null,
+        "config": {"machines": 2, "lease_ttl_ms": 5000, "build_timeout_ms": 60000, "max_attempts": 3, "max_batch": 200, "min_batch_duration_ms": 86400000},
+        "tests": ["a", "b", "c", "d", "e"],
+        "predictions_ms": [0, 0, 0, 0, 0]
+      },
+      "expect_status": 200,
+      "expect_events": ["initialized"]
+    },
+    {
+      "now_ms": 1000,
+      "command": {"type": "lease", "runner_id": "r1", "machine_index": null, "request_id": "q1"},
+      "expect_status": 200,
+      "expect_events": ["leased"],
+      "expect_response": {
+        "attempts": [
+          {"attempt_id": "0.1", "test_index": 0, "generation": 1, "test": "a"},
+          {"attempt_id": "1.1", "test_index": 1, "generation": 1, "test": "b"}
+        ]
+      }
+    }
+  ],
+  "expect_final": {
+    "verdict": "running",
+    "counts": {"total": 5, "pending": 3, "leased": 2, "passed": 0, "failed": 0, "skipped": 0, "unresolved": 0},
+    "conflicts_len": 0,
+    "conflicts_truncated": false,
+    "tests": []
+  }
+}

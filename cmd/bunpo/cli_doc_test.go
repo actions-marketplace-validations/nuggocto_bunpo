@@ -33,6 +33,7 @@ func TestCLIDocFlagsMatchHelp(t *testing.T) {
 		{"### `bunpo merge`", []string{"merge", "-h"}},
 		{"### `bunpo verify`", []string{"verify", "-h"}},
 		{"### `bunpo summary`", []string{"summary", "-h"}},
+		{"### `bunpo estimate`", []string{"estimate", "-h"}},
 		{"### `bunpo --queue`", []string{"--queue", "-h"}},
 	}
 

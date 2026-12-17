@@ -34,8 +34,9 @@ const (
 	MaxAttemptsLimit   = 10
 	DefaultMaxAttempts = 3
 
-	MaxBatchLimit   = 200
-	DefaultMaxBatch = 200
+	MaxBatchLimit               = 200
+	DefaultMaxBatch             = 200
+	MaxMinBatchDurationMS int64 = 86_400_000
 
 	MaxInitConflicts = 8
 	MaxTestHistory   = 8
@@ -201,11 +202,12 @@ const (
 
 // Config holds the build-wide queue settings fixed at init.
 type Config struct {
-	Machines       int   `json:"machines"`
-	LeaseTTLMS     int64 `json:"lease_ttl_ms"`
-	BuildTimeoutMS int64 `json:"build_timeout_ms"`
-	MaxAttempts    int   `json:"max_attempts"`
-	MaxBatch       int   `json:"max_batch"`
+	Machines           int   `json:"machines"`
+	LeaseTTLMS         int64 `json:"lease_ttl_ms"`
+	BuildTimeoutMS     int64 `json:"build_timeout_ms"`
+	MaxAttempts        int   `json:"max_attempts"`
+	MaxBatch           int   `json:"max_batch"`
+	MinBatchDurationMS int64 `json:"min_batch_duration_ms,omitzero"`
 }
 
 func (c Config) validate(lim Limits) error {
@@ -229,6 +231,9 @@ func (c Config) validate(lim Limits) error {
 
 	if c.MaxBatch < 1 || c.MaxBatch > MaxBatchLimit {
 		return errInvalid("max_batch %d is outside 1..%d", c.MaxBatch, MaxBatchLimit)
+	}
+	if c.MinBatchDurationMS < 0 || c.MinBatchDurationMS > MaxMinBatchDurationMS {
+		return errInvalid("min_batch_duration_ms %d is outside 0..%d", c.MinBatchDurationMS, MaxMinBatchDurationMS)
 	}
 
 	return nil
@@ -512,9 +517,14 @@ func validateTestList(tests []string, predictions []*int64, maxTests int) error 
 // sorted canonical tests, excluding predictions.
 func configDigest(cfg Config, tests []string) string {
 	h := sha256.New()
+	_, _ = fmt.Fprintf(h, "bunpo queue %d", ProtocolVersion)
+	// Extend the header so the option cannot collide with a legacy test path.
+	if cfg.MinBatchDurationMS > 0 {
+		_, _ = fmt.Fprintf(h, " min_batch_duration_ms %d", cfg.MinBatchDurationMS)
+	}
 	_, _ = fmt.Fprintf(h,
-		"bunpo queue %d\nmachines %d\nlease_ttl_ms %d\nbuild_timeout_ms %d\nmax_attempts %d\nmax_batch %d\n",
-		ProtocolVersion, cfg.Machines, cfg.LeaseTTLMS, cfg.BuildTimeoutMS, cfg.MaxAttempts, cfg.MaxBatch,
+		"\nmachines %d\nlease_ttl_ms %d\nbuild_timeout_ms %d\nmax_attempts %d\nmax_batch %d\n",
+		cfg.Machines, cfg.LeaseTTLMS, cfg.BuildTimeoutMS, cfg.MaxAttempts, cfg.MaxBatch,
 	)
 
 	var buf []byte

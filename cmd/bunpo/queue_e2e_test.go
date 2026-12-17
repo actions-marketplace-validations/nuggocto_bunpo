@@ -12,12 +12,14 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
 
 	"github.com/nuggocto/bunpo/internal/queue"
 	"github.com/nuggocto/bunpo/internal/queueapi"
+	"github.com/nuggocto/bunpo/internal/timing"
 )
 
 const (
@@ -134,6 +136,54 @@ func startQueueWorker(t *testing.T, url, build, idx, dir, rep, ttl, list string,
 		"--dir", dir, "--report", rep, "--lease-ttl", ttl, "--max-batch", "1",
 		"--", self, "-test.run=^TestQueueHelperProcess$",
 	)
+}
+
+func TestQueueMinBatchDuration(t *testing.T) {
+	h, err := queueapi.NewHandler(queueapi.HandlerConfig{WriteToken: e2eWriteTok, ReadToken: e2eReadTok})
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(h)
+	t.Cleanup(srv.Close)
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	rep := filepath.Join(dir, "report.xml")
+	writeTimings(t, dir, timing.File{Tests: map[string]timing.Entry{
+		"a.py": {Samples: []int64{100}}, "b.py": {Samples: []int64{100}}, "c.py": {Samples: []int64{100}},
+	}})
+	p := startQueueProcess(t, "a.py\nb.py\nc.py\n", []string{"BUNPO_QUEUE_TOKEN=" + e2eWriteTok, "BUNPO_E2E_REPORT=" + rep, "BUNPO_E2E_HELPER=pass"},
+		"--queue", srv.URL, "--build", "minimum", "--total", "1", "--dir", dir, "--report", rep, "--min-batch-duration", "24h", "--", self, "-test.run=^TestQueueHelperProcess$")
+	if code := p.wait(t); code != 0 {
+		t.Fatalf("worker exited %d: %s", code, p.stderr.String())
+	}
+	client, err := queueapi.NewClient(queueapi.ClientConfig{BaseURL: srv.URL, Token: e2eReadTok})
+	if err != nil {
+		t.Fatal(err)
+	}
+	st, err := client.Status(t.Context(), "minimum")
+	if err != nil || st.Config.MinBatchDurationMS != 86_400_000 || st.Counts.Passed != 3 || len(st.Runners) != 1 || st.Runners[0].Leases != 1 {
+		t.Fatalf("want three passes in one lease: %+v, %v", st, err)
+	}
+}
+
+func TestQueueRejectsUnsupportedMinimum(t *testing.T) {
+	var requests atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusBadRequest)
+		fmt.Fprint(w, `{"version":1,"error":{"code":"invalid_request","message":"unknown member min_batch_duration_ms"}}`)
+	}))
+	t.Cleanup(srv.Close)
+	dir := t.TempDir()
+	p := startQueueProcess(t, "a.py\n", []string{"BUNPO_QUEUE_TOKEN=" + e2eWriteTok},
+		"--queue", srv.URL, "--build", "legacy", "--total", "1", "--dir", dir, "--report", filepath.Join(dir, "r.xml"), "--min-batch-duration", "1ms", "--", "unused")
+	if code := p.wait(t); code == 0 || requests.Load() != 1 || !strings.Contains(p.stderr.String(), "min_batch_duration_ms") {
+		t.Fatalf("worker exited %d after %d requests: %s", code, requests.Load(), p.stderr.String())
+	}
 }
 
 func TestQueueRetriesEmptySecondReport(t *testing.T) {

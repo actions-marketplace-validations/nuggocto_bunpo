@@ -3,6 +3,20 @@
 All notable changes to Bunpō are recorded here. Release binaries and checksums
 start at `v0.0.3` on [GitHub Releases](https://github.com/nuggocto/bunpo/releases).
 
+## [v1.1.0] - 2026-12-17
+
+### Upgrading from v1.0.3
+
+- Upgrade the CLI to compare machine counts and see queue efficiency. Existing timing caches, plans, manifests and run reports still work. Default queue builds keep the same v1 messages and digest.
+- Before using `--min-batch-duration`, [upgrade the server, then all clients](docs/self-hosting.md#upgrading-the-queue). Do not downgrade while the server retains builds with a positive minimum. The v1.0.3 standalone server can delete their logs if they contain only the initialization record.
+
+### Added
+
+- `bunpo estimate` compares finish time and total runner time for equal-speed machines. Give it a target to find the smallest split predicted to meet it. Use [JSON output](docs/cli.md#bunpo-estimate) to size a CI matrix.
+- The [CI cost guide](docs/ci-cost.md) shows how to measure repeated setup, share a build across jobs and choose a GitHub Actions matrix from saved timings.
+- `bunpo --queue --status` reports batch sizes, lease times, retries and recoveries for finished builds with no unresolved tests or conflicts.
+- `bunpo --queue --min-batch-duration 10s` can reduce runner startups for short tests. The queue caps the requested minimum at one machine's share of pending first attempts. Larger batches can slow recovery after worker loss.
+
 ## [v1.0.3] - 2026-12-16
 
 ### Upgrading from v1.0.2
@@ -340,6 +354,7 @@ First release with cross-compiled binaries, checksums, GitHub Action, runner gui
 - Table-driven tests, 2,000-seed property tests, a brute-force optimal solver oracle verifying the 4/3 makespan bound, fuzzing for timing decoding, and a 50,000-test benchmark.
 - Go 1.27 module with pinned `staticcheck` and `govulncheck` tools, GitHub Actions CI, and developer guide (`docs/book.md`).
 
+[v1.1.0]: https://github.com/nuggocto/bunpo/compare/v1.0.3...v1.1.0
 [v1.0.3]: https://github.com/nuggocto/bunpo/compare/v1.0.2...v1.0.3
 [v1.0.2]: https://github.com/nuggocto/bunpo/compare/v1.0.1...v1.0.2
 [v1.0.1]: https://github.com/nuggocto/bunpo/compare/v1.0.0...v1.0.1

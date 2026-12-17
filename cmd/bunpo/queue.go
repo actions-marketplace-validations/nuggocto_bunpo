@@ -77,6 +77,7 @@ func cmdQueue(queueURL string, args []string, stdin io.Reader, stdout io.Writer,
 	buildTimeout := fs.Duration("build-timeout", time.Duration(queue.DefaultBuildTimeoutMS)*time.Millisecond, "build deadline duration")
 	maxAttempts := fs.Int("max-attempts", queue.DefaultMaxAttempts, "maximum attempts per test (1 to 10)")
 	maxBatch := fs.Int("max-batch", queue.DefaultMaxBatch, "maximum tests per lease (1 to 200)")
+	minBatchDuration := fs.Duration("min-batch-duration", 0, "minimum predicted batch duration, capped at a share of remaining first attempts (whole milliseconds, 0 to 24h)")
 	allowInsecure := fs.Bool("allow-insecure-http", false, "allow plain http:// outside loopback (for private networks)")
 
 	parseErr := fs.parse(args)
@@ -120,6 +121,9 @@ func cmdQueue(queueURL string, args []string, stdin io.Reader, stdout io.Writer,
 	visited := visitedFlags(fs.FlagSet)
 
 	if *statusMode {
+		if visited["min-batch-duration"] {
+			return fs.fail("--min-batch-duration is only valid in worker mode")
+		}
 		if fs.NArg() > 0 {
 			return fs.fail("unexpected argument %q with --status", fs.Arg(0))
 		}
@@ -195,6 +199,8 @@ func cmdQueue(queueURL string, args []string, stdin io.Reader, stdout io.Writer,
 		return fs.fail("--max-attempts must be from 1 to %d", queue.MaxAttemptsLimit)
 	case *maxBatch < 1 || *maxBatch > queue.MaxBatchLimit:
 		return fs.fail("--max-batch must be from 1 to %d", queue.MaxBatchLimit)
+	case *minBatchDuration < 0 || *minBatchDuration%time.Millisecond != 0 || minBatchDuration.Milliseconds() > queue.MaxMinBatchDurationMS:
+		return fs.fail("--min-batch-duration must be whole milliseconds from 0 to 24h")
 	case fs.NArg() == 0:
 		return fs.fail("test command is required after --")
 	}
@@ -268,11 +274,12 @@ func cmdQueue(queueURL string, args []string, stdin io.Reader, stdout io.Writer,
 		BuildID:      *buildID,
 		MachineIndex: machineIdx,
 		Config: queue.Config{
-			Machines:       tot.value,
-			LeaseTTLMS:     leaseTTL.Milliseconds(),
-			BuildTimeoutMS: buildTimeout.Milliseconds(),
-			MaxAttempts:    *maxAttempts,
-			MaxBatch:       *maxBatch,
+			Machines:           tot.value,
+			LeaseTTLMS:         leaseTTL.Milliseconds(),
+			BuildTimeoutMS:     buildTimeout.Milliseconds(),
+			MaxAttempts:        *maxAttempts,
+			MaxBatch:           *maxBatch,
+			MinBatchDurationMS: minBatchDuration.Milliseconds(),
 		},
 		Tests:         ids,
 		PredictionsMS: preds,
@@ -369,6 +376,12 @@ func runQueueStatus(ctx context.Context, client *queueapi.Client, buildID, dir s
 	}
 
 	if res.HasReport {
+		for _, line := range queueEfficiencyLines(res.Efficiency) {
+			con.info("%s", line)
+		}
+		if warning := queueEfficiencyWarning(res.Efficiency); warning != "" {
+			con.warn("%s", warning)
+		}
 		res.Report.RunID = runID.value
 		data, err := manifest.EncodeRunReport(res.Report)
 		if err != nil {
@@ -380,6 +393,8 @@ func runQueueStatus(ctx context.Context, client *queueapi.Client, buildID, dir s
 		}
 
 		con.info("wrote %s (%d files)%s for bunpo merge", reportName(0), len(res.Report.Tests), runIDNote(runID))
+	} else {
+		con.info("queue efficiency unavailable for this build")
 	}
 
 	writeStepSummary(getenv, renderQueueStepSummary(buildQueueSummary(res, maxStepSummaryRows)), con)

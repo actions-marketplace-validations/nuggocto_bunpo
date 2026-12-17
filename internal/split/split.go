@@ -167,7 +167,8 @@ func deal(effective []int64, machines int, relSpeeds []int64) (owner []int, load
 
 	// Equal speeds reduce to weights of one. With zero durations all loads
 	// stay tied, so the count and index tie-breakers give round robin.
-	if slices.Max(relSpeeds) == 1 && !slices.ContainsFunc(effective, func(ms int64) bool { return ms != 0 }) {
+	equal := slices.Max(relSpeeds) == 1
+	if equal && !slices.ContainsFunc(effective, func(ms int64) bool { return ms != 0 }) {
 		for i := range owner {
 			owner[i] = i % machines
 			counts[owner[i]]++
@@ -175,16 +176,11 @@ func deal(effective []int64, machines int, relSpeeds []int64) (owner []int, load
 		return owner, loads, counts
 	}
 
-	// The inputs are in byte order and the sort is stable, so equal
-	// durations go in path order.
-	order := make([]int, len(effective))
-	for i := range order {
-		order[i] = i
+	order := longestFirst(effective)
+	if equal {
+		dealEqual(effective, order, owner, loads, counts)
+		return owner, loads, counts
 	}
-
-	slices.SortStableFunc(order, func(a, b int) int {
-		return cmp.Compare(effective[b], effective[a])
-	})
 
 	for _, t := range order {
 		d := effective[t]
@@ -201,6 +197,64 @@ func deal(effective []int64, machines int, relSpeeds []int64) (owner []int, load
 	}
 
 	return owner, loads, counts
+}
+
+func longestFirst(effective []int64) []int {
+	// The inputs are in byte order and the sort is stable, so equal
+	// durations go in path order.
+	order := make([]int, len(effective))
+	for i := range order {
+		order[i] = i
+	}
+
+	slices.SortStableFunc(order, func(a, b int) int {
+		return cmp.Compare(effective[b], effective[a])
+	})
+
+	return order
+}
+
+// With equal speeds the next test's duration cannot change which machine
+// wins. Keep the machines in a min-heap so a sweep over all machine counts
+// needs only a logarithmic search per test. Estimates omit the owner list.
+func dealEqual(effective []int64, order, owner []int, loads []int64, counts []int) {
+	heap := make([]int, len(loads))
+	for i := range heap {
+		heap[i] = i
+	}
+	less := func(a, b int) bool {
+		if loads[a] != loads[b] {
+			return loads[a] < loads[b]
+		}
+		if counts[a] != counts[b] {
+			return counts[a] < counts[b]
+		}
+		return a < b
+	}
+
+	for _, t := range order {
+		target := heap[0]
+		if owner != nil {
+			owner[t] = target
+		}
+		loads[target] += effective[t]
+		counts[target]++
+
+		// Only the root changed, and its load and count can only increase.
+		i := 0
+		for 2*i+1 < len(heap) {
+			child := 2*i + 1
+			if child+1 < len(heap) && less(heap[child+1], heap[child]) {
+				child++
+			}
+			if !less(heap[child], target) {
+				break
+			}
+			heap[i] = heap[child]
+			i = child
+		}
+		heap[i] = target
+	}
 }
 
 func betterWeightedTarget(candLoad, candCount, candSpeed, bestLoad, bestCount, bestSpeed int64) bool {

@@ -225,21 +225,22 @@ type FlakyTest struct {
 
 // Action is one side effect emitted by a sans-I/O machine.
 type Action struct {
-	Kind      ActionKind
-	OpID      uint64
-	Req       Request
-	TimerKind TimerKind
-	TimerGen  uint64
-	AtMS      int64
-	LeaseID   int64
-	Attempts  []queue.LeasedAttemptView
-	Message   string
-	Verdict   queue.Verdict
-	Status    *queueapi.StatusResponse
-	Report    *manifest.RunReport
-	Flaky     []FlakyTest
-	HasReport bool
-	Err       error
+	Kind       ActionKind
+	OpID       uint64
+	Req        Request
+	TimerKind  TimerKind
+	TimerGen   uint64
+	AtMS       int64
+	LeaseID    int64
+	Attempts   []queue.LeasedAttemptView
+	Message    string
+	Verdict    queue.Verdict
+	Status     *queueapi.StatusResponse
+	Report     *manifest.RunReport
+	Flaky      []FlakyTest
+	Efficiency *Efficiency
+	HasReport  bool
+	Err        error
 }
 
 // WorkerConfig configures a sans-I/O live-queue worker Machine.
@@ -867,6 +868,7 @@ type StatusMachine struct {
 	status     queueapi.StatusResponse
 	report     manifest.RunReport
 	flaky      []FlakyTest
+	efficiency efficiencyCollector
 	cursor     int
 }
 
@@ -958,6 +960,7 @@ func (s *StatusMachine) Step(nowMS int64, ev Event) []Action {
 				Tests:    make(timing.Report, min(s.status.Counts.Total, queue.MaxTests)),
 			}
 			s.flaky = nil
+			s.efficiency = newEfficiencyCollector()
 			s.cursor = 0
 			s.phase = statusPhasePaging
 			return []Action{s.sendListTests()}
@@ -974,6 +977,7 @@ func (s *StatusMachine) Step(nowMS int64, ev Event) []Action {
 			}
 
 			for _, tv := range page.Tests {
+				s.efficiency.add(tv)
 				if tv.State == queue.StatusPassed && tv.Timed {
 					s.report.Tests[tv.Test] = timing.Observation{Timed: true, MS: tv.DurationMS}
 				} else {
@@ -1020,7 +1024,11 @@ func (s *StatusMachine) Step(nowMS int64, ev Event) []Action {
 			if statusReportEligible(fresh) && fresh.Verdict == s.status.Verdict && fresh.Counts.Total == s.status.Counts.Total {
 				rep := s.report
 				flaky := sortFlakyTests(s.flaky)
-				return []Action{{Kind: ActDone, Verdict: fresh.Verdict, Status: &fresh, Report: &rep, Flaky: flaky, HasReport: true}}
+				return []Action{{
+					Kind: ActDone, Verdict: fresh.Verdict, Status: &fresh,
+					Report: &rep, Flaky: flaky, HasReport: true,
+					Efficiency: s.efficiency.finish(fresh.Counts.Total),
+				}}
 			}
 
 			return []Action{{Kind: ActDone, Verdict: fresh.Verdict, Status: &fresh, HasReport: false}}

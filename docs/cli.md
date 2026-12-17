@@ -1,6 +1,6 @@
 # Bunpō CLI reference
 
-Reference for `bunpo` and `bunpo-server`. `bunpo split` writes test file paths to standard output and `bunpo summary` writes its slowest-file report to standard output; every command writes status and error messages to standard error. For the live-queue HTTP contract, see [docs/queue-protocol.md](queue-protocol.md). For deploying `bunpo-server` or the Cloudflare Worker, see [docs/self-hosting.md](self-hosting.md).
+Reference for `bunpo` and `bunpo-server`. Standard output carries test paths for `bunpo split` and reports for `bunpo estimate` and `bunpo summary`. Every command writes status and error messages to standard error. For the live-queue HTTP contract, see [docs/queue-protocol.md](queue-protocol.md). For deploying `bunpo-server` or the Cloudflare Worker, see [docs/self-hosting.md](self-hosting.md).
 
 ## Exit codes
 
@@ -27,6 +27,44 @@ find tests -name 'test_*.py' | bunpo split --index 0 --total 4
 | `--speeds` | `BUNPO_SPEEDS` | Comma-separated positive decimal speed per machine relative to a speed-`1` reference (e.g. `1.6,1`; optional spaces around commas; higher is faster). Rejected with `--plan` (inherited `BUNPO_SPEEDS` is ignored with `--plan`) |
 | `--plan` | `false` | Take this machine's share from `plan.json` instead of stdin (fails exit `1` if `plan.json` has a different run ID) |
 | `--run-id` | `BUNPO_RUN_ID` or CI env | Identifier for this CI run (empty when unset locally; explicit `""` is exit `2`) |
+
+### `bunpo estimate`
+
+Reads the current test list from standard input, one identifier per line, and prints a comparison for 1 through `min(--max-machines, tests)` equal-speed machines. Unset `BUNPO_SPEEDS` before running it. The command creates no files or directories and leaves existing plans and timings alone.
+
+```sh
+bunpo estimate --max-machines 12 --setup 30s --target 5m --format json < tests.txt
+```
+
+| Flag | Default | Description |
+| --- | --- | --- |
+| `--dir` | `.bunpo` | Read `timings.json` here. A missing directory or file means no history. |
+| `--max-machines` | `8` | Plain decimal integer from `1` to `256` |
+| `--setup` | `0s` | Nonnegative setup time per machine |
+| `--target` | unset | Positive finish time, including setup |
+| `--format` | `text` | `text`, `markdown` or `json` |
+
+Both durations must be whole milliseconds and at most 30 days (`720h`). Invalid input exits `2`. An unavailable estimate or a missed target exits `0`, so check the result before setting a CI matrix size.
+
+#### JSON output (version 1)
+
+| Field | Meaning |
+| --- | --- |
+| `version` | `1` |
+| `status` | `ok` for full coverage, `partial` for a prediction with missing timings, `no_history` if no current test has a timing, or `no_positive_durations` if all known times are zero |
+| `tests`, `timed`, `unknown` | Current test count and counts with and without timings |
+| `fill_ms` | Median of known times in this list, used for each unknown test |
+| `setup_ms`, `target_ms`, `max_machines` | Requested settings. An omitted target is `null`. |
+| `total_test_ms` | Sum of test times including estimates for unknown tests |
+| `longest` | Longest test as `{test, duration_ms}`, or `null` |
+| `estimates` | One row per machine count in ascending order |
+| `fastest_machines` | Machine count with the earliest finish. Fewer machines win ties. |
+| `target_met` | Whether any row meets the target, or `null` without a target or prediction |
+| `recommended_machines` | Fewest machines with `finish_ms <= target_ms`, or `null` if none qualify. Without a target, equals `fastest_machines`. |
+
+Each row gives `machines`, the busiest machine's test time (`test_ms`), elapsed time (`finish_ms = test_ms + setup_ms`) and total runner time (`runner_ms = total_test_ms + machines × setup_ms`).
+
+With `partial` coverage, Bunpō still produces rows and warns in text and Markdown. JSON callers can check `status`. With `no_history` or `no_positive_durations`, `estimates` is `[]` and `longest`, `fastest_machines`, `target_met` and `recommended_machines` are `null`. If a prediction misses the target, `fastest_machines` still gives the fastest option. See [CI cost](ci-cost.md) for fallback choices.
 
 ### `bunpo plan`
 
@@ -107,7 +145,9 @@ bunpo summary --dir .bunpo --format markdown --top 10
 
 Runs in live-queue worker mode (pulling dynamically sized test batches from a queue server until the build finishes) or queries a build's status with `--status`. Plain `http://` is refused outside loopback unless `--allow-insecure-http` is set.
 
-With `--status`, when the build finished with no unresolved tests or init conflicts, Bunpō pages `/tests` and prints a compact `flaky (passed on retry):` line on standard error if any test had a `failed` or `error` attempt followed by a `passed` attempt in the same build (an `expired` lease followed by a pass is not counted as flaky; at most 5 names plus `and N more`; note that `failed` is terminal on Bunpō's queue server). When `GITHUB_STEP_SUMMARY` is set, `--status` also appends a bounded Markdown summary (verdict, counts, flaky tests when paged, failed/unresolved tests, and top 10 slowest files; write errors warn without changing the exit code). Worker mode never writes `GITHUB_STEP_SUMMARY`.
+With `--status`, when the build finished with no unresolved tests or init conflicts, Bunpō pages `/tests` and counts each lease ID as one batch across all pages. It reports first and retry batches, expired and reported batches, retried tests, extra attempts and recoveries, median and maximum batch size, and median and longest elapsed time from lease to report. A pass after expiry counts as a recovery.
+
+Bunpō prints a compact `flaky (passed on retry):` line on standard error if any test had a `failed` or `error` attempt followed by a `passed` attempt in the same build (an `expired` lease followed by a pass is not counted as flaky; at most 5 names plus `and N more`; note that `failed` is terminal on Bunpō's queue server). When `GITHUB_STEP_SUMMARY` is set, `--status` also appends a bounded Markdown summary (verdict, counts, batch statistics when available, flaky tests when paged, failed/unresolved tests, and top 10 slowest files; write errors warn without changing the exit code). Worker mode never writes `GITHUB_STEP_SUMMARY`.
 
 ```sh
 # Worker mode (each machine)
@@ -132,11 +172,16 @@ bunpo --queue "$BUNPO_QUEUE_URL" --build "$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" --
 | `--lease-ttl` | `1m0s` | Lease TTL duration (`10s` to `10m`, enforced by server) |
 | `--max-attempts` | `3` | Maximum attempts per test file (`1` to `10`) |
 | `--max-batch` | `200` | Maximum test files per lease (`1` to `200`) |
+| `--min-batch-duration` | `0` | Worker only. Target predicted test time per batch in whole milliseconds from `0` to `24h`. Zero keeps guided batching. |
 | `--path-prefix` | `""` | Relative directory prepended to every path in the reports (must not contain `::`) |
 | `--report` | *(required in worker mode)* | Repeat for each required report. A missing, empty or invalid report makes the entire batch retryable. |
 | `--run-id` | `BUNPO_RUN_ID` or CI env (`--status` only) | Identifier for this CI run written into `report-0.json` with `--status` (exit `2` if passed without `--status`) |
 | `--status` | `false` | Print verdict and write `report-0.json` when build finished with no unresolved tests or conflicts |
 | `--total` | `BUNPO_TOTAL` or CI env | Number of parallel machines in worker mode (`1` to `256`) |
+
+If runner startup dominates short batches, [upgrade the server and clients](self-hosting.md#upgrading-the-queue), then try `--min-batch-duration 10s` on every worker in a new build. All workers must agree. Omit the flag with `--status`.
+
+The server caps the requested minimum at one machine's share of pending first attempts. The 10 seconds refer to predicted test time. The target sets no launch delay or minimum runtime. If all pending predictions are zero, the server sizes batches by file count. `--max-batch` still applies and retries run alone. Larger batches can take longer to recover if a worker dies.
 
 ### `bunpo version` and `bunpo help`
 
@@ -163,7 +208,7 @@ bunpo-server --addr 127.0.0.1:8080 --data /var/lib/bunpo
 | --- | --- | --- |
 | `BUNPO_INDEX` | `split`, `record`, `--queue` | Portable 0-based machine index (`0` to `255`). Overrides CI provider variables; overridden by `--index`. |
 | `BUNPO_TOTAL` | `split`, `plan`, `record` (cross-check), `--queue` | Portable machine count (`1` to `256`). Overrides CI provider variables; overridden by `--total`. |
-| `BUNPO_SPEEDS` | `split`, `plan` | Comma-separated positive decimal speed factors per machine relative to speed `1` (e.g. `1.6,1`; optional spaces around commas). Overridden by `--speeds`; ignored by `split --plan`. |
+| `BUNPO_SPEEDS` | `split`, `plan` | Comma-separated positive decimal speed factors per machine relative to speed `1` (e.g. `1.6,1`; optional spaces around commas). Overridden by `--speeds`; ignored by `split --plan`. A nonempty value makes `estimate` exit `2`. |
 | `BUNPO_RUN_ID` | `split`, `plan`, `--queue --status` | Portable CI run identifier (1 to 256 bytes, valid UTF-8, no control characters, not only whitespace). Overrides CI provider variables; overridden by `--run-id`. |
 | `BUNPO_QUEUE_TOKEN` | `bunpo --queue`, `bunpo-server` | Write bearer token (`>= 16` bytes, distinct from read token). Fallback for `--status`. Stripped from child test command environments. |
 | `BUNPO_QUEUE_READ_TOKEN` | `bunpo --queue --status`, `bunpo-server` | Read-only bearer token (`>= 16` bytes, distinct from write token). Preferred by `--status` and used in the browser dashboard. Stripped from child test command environments. |
@@ -242,7 +287,7 @@ Every command opens `--dir` (default `.bunpo`) via `os.Root`, preventing path tr
 
 | File | Format version | Written by | Read by | Purpose |
 | --- | --- | --- | --- | --- |
-| `timings.json` | Writes `2`, reads `1` or `2` | `merge` | `split`, `plan`, `merge`, `summary`, `--queue` | Versioned per-file timing history (up to 5 samples/file; pruned after 30 merges unseen) and the last 30 `merged_runs` IDs. |
+| `timings.json` | Writes `2`, reads `1` or `2` | `merge` | `split`, `plan`, `estimate`, `merge`, `summary`, `--queue` | Versioned per-file timing history (up to 5 samples/file; pruned after 30 merges unseen) and the last 30 `merged_runs` IDs. |
 | `plan.json` | `3` | `plan` | `split --plan` | Precomputed shards, `run_id`, per-machine `speeds`, and input/timings digest shared across machines. |
 | `manifest-<index>.json` | `3` | `split` | `record`, `verify` | Machine's assigned files, machine count, `run_id`, `speed`, and input/timings digest. |
 | `report-<index>.json` | `3` | `record`, `--queue --status` (`report-0.json`) | `merge` | Per-file observed durations (normalized to speed-`1` baseline, plus untimed failure markers) and `run_id`; removed by `merge` after folding. |
