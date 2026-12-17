@@ -226,7 +226,17 @@ default-branch push saves history.
 
 The [manual estimate trial](../.github/workflows/estimate-trial.yml) shows
 how to check cold fallback and run a measured matrix with small pytest and
-Playwright suites. For your own workflow, check the following.
+Playwright suites.
+
+In a [successful GitHub-hosted run](https://github.com/nuggocto/bunpo/actions/runs/50118454555),
+each suite had six files that took about 1s each. pytest ran serially and
+Playwright used two workers without a browser. The workflow checked the
+four-machine fallback without launching that matrix. With measured timings,
+a 5s target and 1s of estimated setup, bunpo chose two machines per suite.
+Each suite ran on two machines. The workflow verified that each file had one
+assignment and two timing samples.
+
+For your own workflow, check the following.
 
 1. Start with a new cache prefix and a default-branch push. Check the plan
    artifact and count the test jobs. Check that verify reports the expected
