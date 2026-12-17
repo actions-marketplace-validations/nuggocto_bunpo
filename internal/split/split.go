@@ -329,9 +329,7 @@ func (p Plan) Dominant() bool {
 
 	var maxSpeed, sumSpeeds int64
 	for _, s := range p.rel {
-		if s > maxSpeed {
-			maxSpeed = s
-		}
+		maxSpeed = max(maxSpeed, s)
 		sumSpeeds += s
 	}
 

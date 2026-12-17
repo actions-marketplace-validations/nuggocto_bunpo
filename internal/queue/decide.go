@@ -649,10 +649,7 @@ func computeWaitMS(s *State, ov *expiryOverlay, now int64) int64 {
 		found = true
 	}
 
-	maxWait := min(s.Config.LeaseTTLMS/2, MaxWaitMS)
-	if maxWait < 1 {
-		maxWait = 1
-	}
+	maxWait := max(1, min(s.Config.LeaseTTLMS/2, MaxWaitMS))
 
 	minWait := min(MinWaitMS, maxWait)
 	if !found {

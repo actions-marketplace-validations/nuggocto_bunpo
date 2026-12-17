@@ -262,10 +262,7 @@ func driveMachine(ctx context.Context, step func(nowMS int64, ev Event) []Action
 				timers[a.TimerKind] = stopCh
 				delay := max(time.Duration(a.AtMS-nowMS())*time.Millisecond, 0)
 				kind, gen := a.TimerKind, a.TimerGen
-				wg.Add(1)
-
-				go func() {
-					defer wg.Done()
+				wg.Go(func() {
 					t := time.NewTimer(delay)
 					defer t.Stop()
 
@@ -275,17 +272,14 @@ func driveMachine(ctx context.Context, step func(nowMS int64, ev Event) []Action
 					case <-stopCh:
 					case <-driverDone:
 					}
-				}()
+				})
 
 			case ActSend:
 				opID, req := a.OpID, a.Req
-				wg.Add(1)
-
-				go func() {
-					defer wg.Done()
+				wg.Go(func() {
 					resp := doRequest(opCtx, d.client, req, d.heartbeatTimeout)
 					post(Event{Kind: EvResponse, OpID: opID, Resp: resp})
-				}()
+				})
 
 			case ActStartCommand:
 				if err := writeBatchFile(d.dirRoot, d.batchFileName, a.Attempts, d.ent); err != nil {
@@ -312,10 +306,7 @@ func driveMachine(ctx context.Context, step func(nowMS int64, ev Event) []Action
 					stopCh:  make(chan struct{}),
 				}
 				activeCmd = rc
-				wg.Add(1)
-
-				go func() {
-					defer wg.Done()
+				wg.Go(func() {
 					childDone := make(chan error, 1)
 					go func() { childDone <- cmd.Wait() }()
 					var waitErr error
@@ -329,7 +320,7 @@ func driveMachine(ctx context.Context, step func(nowMS int64, ev Event) []Action
 
 					exitCode, signaled := classifyExit(waitErr)
 					post(Event{Kind: EvCommandExited, LeaseID: rc.leaseID, ExitCode: exitCode, Signaled: signaled})
-				}()
+				})
 
 			case ActStopCommand:
 				if rc := activeCmd; rc != nil && rc.leaseID == a.LeaseID {
@@ -338,13 +329,10 @@ func driveMachine(ctx context.Context, step func(nowMS int64, ev Event) []Action
 
 			case ActReadReports:
 				leaseID := a.LeaseID
-				wg.Add(1)
-
-				go func() {
-					defer wg.Done()
+				wg.Go(func() {
 					files, err := d.readReports(d.reportPaths)
 					post(Event{Kind: EvReportsRead, LeaseID: leaseID, Files: files, ReadErr: err})
-				}()
+				})
 
 			case ActDone:
 				cp := a
@@ -463,8 +451,7 @@ func classifyExit(waitErr error) (exitCode int, signaled bool) {
 		return 0, false
 	}
 
-	var exitErr *exec.ExitError
-	if errors.As(waitErr, &exitErr) {
+	if exitErr, ok := errors.AsType[*exec.ExitError](waitErr); ok {
 		return exitErr.ExitCode(), processSignaled(exitErr.ProcessState)
 	}
 

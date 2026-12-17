@@ -730,11 +730,8 @@ func TestProtocolBlackBox(t *testing.T) {
 		var wg sync.WaitGroup
 		errCh := make(chan error, numRunners)
 
-		for r := range numRunners {
-			wg.Add(1)
-
-			go func(idx int) {
-				defer wg.Done()
+		for idx := range numRunners {
+			wg.Go(func() {
 				runnerID := fmt.Sprintf("conc-runner-%02d", idx)
 				mi := idx
 				if _, err := wc.Init(ctx, queue.InitCommand{
@@ -804,7 +801,7 @@ func TestProtocolBlackBox(t *testing.T) {
 						}
 					}
 				}
-			}(r)
+			})
 		}
 
 		wg.Wait()

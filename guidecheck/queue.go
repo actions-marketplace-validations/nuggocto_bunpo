@@ -232,14 +232,11 @@ func checkQueue(dir string, r runner, g guide, qs queueScenario, renv execEnv, s
 		codes := make([]int, qs.machines)
 		outs := make([]string, qs.machines)
 		var wg sync.WaitGroup
-		for i := range qs.machines {
-			wg.Add(1)
-
-			go func(idx int) {
-				defer wg.Done()
+		for idx := range qs.machines {
+			wg.Go(func() {
 				env := queueEnv(renv.path, serverURL, idx, qs.machines, buildRunID)
 				codes[idx], outs[idx] = renv.shell(machineDirs[idx], machineScript, "", env)
-			}(i)
+			})
 		}
 
 		wg.Wait()

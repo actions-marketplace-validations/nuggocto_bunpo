@@ -657,11 +657,9 @@ func run() int {
 		var wg sync.WaitGroup
 		// Run each runner's queue scenarios in its own goroutine so the 10 s
 		// killed-machine lease expiries overlap across runners.
-		for i, r := range selected {
-			wg.Add(1)
-
-			go func(idx int, r runner, g guide) {
-				defer wg.Done()
+		for idx, r := range selected {
+			g := guides[idx]
+			wg.Go(func() {
 				renv := baseEnv.forRunner(r)
 				var rows []row
 				for _, qs := range queueScenarios {
@@ -689,7 +687,7 @@ func run() int {
 				}
 
 				results[idx] = rows
-			}(i, r, guides[i])
+			})
 		}
 
 		wg.Wait()
@@ -1381,17 +1379,15 @@ func (e execEnv) runShell(dir, script, stdin string, env map[string]string) (int
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 
 	err := cmd.Run()
-	var exit *exec.ExitError
-	switch {
-	case err == nil:
+	if err == nil {
 		return 0, stdout.String(), stderr.String()
-
-	case errors.As(err, &exit):
-		return exit.ExitCode(), stdout.String(), stderr.String()
-
-	default:
-		return -1, stdout.String(), err.Error()
 	}
+
+	if exit, ok := errors.AsType[*exec.ExitError](err); ok {
+		return exit.ExitCode(), stdout.String(), stderr.String()
+	}
+
+	return -1, stdout.String(), err.Error()
 }
 
 func readShare(manifest string) ([]string, error) {

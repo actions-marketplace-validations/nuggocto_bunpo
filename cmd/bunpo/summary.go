@@ -484,9 +484,7 @@ func mdCode(s string) string {
 	for i := range len(s) {
 		if s[i] == '`' {
 			cur++
-			if cur > maxTicks {
-				maxTicks = cur
-			}
+			maxTicks = max(maxTicks, cur)
 		} else {
 			cur = 0
 		}

@@ -606,15 +606,13 @@ done
 			workerErrs := make([]error, 2)
 			workerOuts := make([]string, 2)
 			for idx := range 2 {
-				wg.Add(1)
-				go func(idx int) {
-					defer wg.Done()
+				wg.Go(func() {
 					wDir := makeRepo(t, g.batchScript)
 					env := tc.shardEnv(idx, 2)
 					env["BUNPO_QUEUE_URL"] = srv.URL
 					env["BUNPO_QUEUE_TOKEN"] = writeTok
 					workerOuts[idx], workerErrs[idx] = runBash(wDir, stripInstallBlock(g.queueWorkerScript), env)
-				}(idx)
+				})
 			}
 			wg.Wait()
 
